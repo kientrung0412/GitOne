@@ -36,6 +36,7 @@ actions!(
         TabMerge,
         TabConflicts,
         TabBranches,
+        TabSettings,
         SelectPrev,
         SelectNext,
         Quit,
@@ -57,6 +58,8 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-5", TabMerge, ctx),
         KeyBinding::new("ctrl-6", TabConflicts, ctx),
         KeyBinding::new("ctrl-7", TabBranches, ctx),
+        KeyBinding::new("ctrl-8", TabSettings, ctx),
+        KeyBinding::new("ctrl-,", TabSettings, ctx),
         KeyBinding::new("ctrl-q", Quit, ctx),
         KeyBinding::new("up", SelectPrev, Some("List")),
         KeyBinding::new("down", SelectNext, Some("List")),
@@ -74,6 +77,7 @@ pub enum Tab {
     Merge,
     Conflicts,
     Branches,
+    Settings,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -294,6 +298,9 @@ pub enum Act {
     DiscardFiles(Vec<String>),
     PromptStash,
     PromptShelve,
+    // settings
+    SetUiFont(String),
+    SetConfig(String, Option<String>),
 }
 
 #[derive(Clone)]
@@ -347,6 +354,10 @@ pub enum InputPurpose {
     PathFilter,
     Stash,
     Shelve { files: Vec<ChangedFile> },
+    ConfigValue { key: String },
+    NewConfig,
+    RemoteUrl { name: String },
+    AddRemote,
 }
 
 #[derive(Clone)]
@@ -359,6 +370,8 @@ pub enum ConfirmPurpose {
     Discard(Vec<String>),
     Reset(String, &'static str),
     AbortOp,
+    RemoveRemote(String),
+    UnsetConfig(String),
 }
 
 pub enum Modal {
@@ -397,6 +410,8 @@ pub struct Toast {
 #[derive(Default, serde::Serialize, serde::Deserialize)]
 pub struct Settings {
     pub recent: Vec<PathBuf>,
+    #[serde(default)]
+    pub ui_font: Option<String>,
 }
 
 impl Settings {
@@ -478,6 +493,9 @@ pub struct Workspace {
     pub branch_search: Entity<TextInput>,
     pub branch_page_search: Entity<TextInput>,
     pub branch_sub: Option<(String, bool, Point<Pixels>)>,
+
+    // settings
+    pub git_cfg: Option<crate::views::settings::GitConfigState>,
 
     // overlays
     pub menu: Option<Menu>,
@@ -599,6 +617,7 @@ impl Workspace {
             branch_search,
             branch_page_search,
             branch_sub: None,
+            git_cfg: None,
             menu: None,
             modal: None,
             toast: None,
@@ -643,6 +662,7 @@ impl Workspace {
                 self.conflict_sel = None;
                 self.conflict_doc = None;
                 self.stash_sel = 0;
+                self.git_cfg = None;
                 self.tab = Tab::Log;
                 self.reload(cx);
             }
@@ -823,6 +843,7 @@ impl Workspace {
             Tab::Merge => self.load_merge_preview(cx),
             Tab::Conflicts => self.load_conflict_doc(),
             Tab::Branches => window.focus(&self.branch_page_search.focus_handle(cx)),
+            Tab::Settings => self.load_git_config(window, cx),
             Tab::Commit => window.focus(&self.commit_msg.focus_handle(cx)),
             _ => {}
         }
@@ -1007,6 +1028,47 @@ impl Workspace {
                         let untracked = flag(1);
                         self.run_git("Stash changes", cx, move |r| r.stash_push(&value, keep, untracked));
                     }
+                    InputPurpose::ConfigValue { key } => {
+                        self.run_git_then(format!("Set {key}"), cx, move |r| r.config_set(&key, &value), |this, _, cx| {
+                            this.refresh_git_config(cx);
+                            this.fill_identity(cx);
+                        });
+                    }
+                    InputPurpose::NewConfig => {
+                        let Some((key, v)) = value.split_once('=') else {
+                            self.show_toast("Use the form key=value", true, cx);
+                            return;
+                        };
+                        let (key, v) = (key.trim().to_string(), v.trim().to_string());
+                        self.run_git_then(format!("Set {key}"), cx, move |r| r.config_set(&key, &v), |this, _, cx| {
+                            this.refresh_git_config(cx)
+                        });
+                    }
+                    InputPurpose::RemoteUrl { name } => {
+                        if value.is_empty() {
+                            return;
+                        }
+                        self.run_git_then(
+                            format!("Set URL of {name}"),
+                            cx,
+                            move |r| r.run(["remote", "set-url", &name, &value]),
+                            |this, _, cx| this.refresh_git_config(cx),
+                        );
+                    }
+                    InputPurpose::AddRemote => {
+                        let mut parts = value.split_whitespace();
+                        let (Some(name), Some(url)) = (parts.next(), parts.next()) else {
+                            self.show_toast("Enter a remote name followed by its URL", true, cx);
+                            return;
+                        };
+                        let (name, url) = (name.to_string(), url.to_string());
+                        self.run_git_then(
+                            format!("Add remote {name}"),
+                            cx,
+                            move |r| r.run(["remote", "add", &name, &url]),
+                            |this, _, cx| this.refresh_git_config(cx),
+                        );
+                    }
                     InputPurpose::Shelve { files } => {
                         self.run_git_then(
                             "Shelve changes",
@@ -1062,6 +1124,15 @@ impl Workspace {
                     self.run_git(format!("Reset ({mode})"), cx, move |r| r.run(["reset", &format!("--{mode}"), &hash]));
                 }
                 ConfirmPurpose::AbortOp => self.abort_operation(cx),
+                ConfirmPurpose::RemoveRemote(name) => {
+                    self.run_git_then(format!("Remove remote {name}"), cx, move |r| r.run(["remote", "remove", &name]), |this, _, cx| this.refresh_git_config(cx));
+                }
+                ConfirmPurpose::UnsetConfig(key) => {
+                    self.run_git_then(format!("Unset {key}"), cx, move |r| r.config_unset(&key), |this, _, cx| {
+                        this.refresh_git_config(cx);
+                        this.fill_identity(cx);
+                    });
+                }
             },
             Modal::Diff { .. } => {}
         }
@@ -1518,6 +1589,23 @@ impl Workspace {
                     cx,
                 );
             }
+            Act::SetUiFont(name) => {
+                crate::theme::set_ui_font(&name);
+                self.settings.ui_font = Some(name);
+                self.settings.save();
+                window.refresh();
+            }
+            Act::SetConfig(key, value) => {
+                self.run_git_then(
+                    format!("Set {key}"),
+                    cx,
+                    move |r| match value {
+                        Some(v) => r.config_set(&key, &v),
+                        None => r.config_unset(&key),
+                    },
+                    |this, _, cx| this.refresh_git_config(cx),
+                );
+            }
             Act::PromptShelve => {
                 let files: Vec<ChangedFile> = self
                     .snap
@@ -1767,7 +1855,8 @@ impl Workspace {
                     .child(tab(self, "tab-rebase", "Rebase", Tab::Rebase, None, cx))
                     .child(tab(self, "tab-merge", "Merge", Tab::Merge, None, cx))
                     .child(tab(self, "tab-conflicts", "Conflicts", Tab::Conflicts, Some((conflicts, theme::orange_dark())), cx))
-                    .child(tab(self, "tab-branches", "Branches", Tab::Branches, None, cx)),
+                    .child(tab(self, "tab-branches", "Branches", Tab::Branches, None, cx))
+                    .child(tab(self, "tab-settings", "Settings", Tab::Settings, None, cx)),
             )
             .child(div().flex_1())
             .child(
@@ -2238,6 +2327,7 @@ impl Render for Workspace {
                 Tab::Merge => self.render_merge(window, cx),
                 Tab::Conflicts => self.render_conflicts(window, cx),
                 Tab::Branches => self.render_branches_page(window, cx),
+                Tab::Settings => self.render_settings(window, cx),
             }
         };
         let overlay_open = self.menu.is_some() || self.branch_popup;
@@ -2258,7 +2348,7 @@ impl Render for Workspace {
             .size_full()
             .bg(theme::bg())
             .text_color(theme::text())
-            .font_family(theme::UI_FONT)
+            .font_family(theme::ui_font())
             .text_size(px(13.))
             .on_action(cx.listener(|this, _: &Refresh, _, cx| this.reload(cx)))
             .on_action(cx.listener(|this, _: &Fetch, _, cx| this.do_fetch(cx)))
@@ -2271,6 +2361,7 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &TabMerge, w, cx| this.switch_tab(Tab::Merge, w, cx)))
             .on_action(cx.listener(|this, _: &TabConflicts, w, cx| this.switch_tab(Tab::Conflicts, w, cx)))
             .on_action(cx.listener(|this, _: &TabBranches, w, cx| this.switch_tab(Tab::Branches, w, cx)))
+            .on_action(cx.listener(|this, _: &TabSettings, w, cx| this.switch_tab(Tab::Settings, w, cx)))
             .on_action(cx.listener(|_, _: &Quit, _, cx| cx.quit()))
             .child(top)
             .child(div().flex().flex_1().min_h_0().child(content))

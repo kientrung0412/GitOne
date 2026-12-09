@@ -265,7 +265,7 @@ impl Workspace {
                     .child(div().text_color(theme::red()).child(format!("−{}", d.removed)))
             })
             .child(div().flex_1())
-            .child(div().font_family(theme::UI_FONT).text_size(px(13.)).child(self.render_diff_mode_switch(self.diff_unified, false, cx)))
+            .child(div().font_family(theme::ui_font()).text_size(px(13.)).child(self.render_diff_mode_switch(self.diff_unified, false, cx)))
             .child(
                 div()
                     .id("ignore-ws")
@@ -277,7 +277,7 @@ impl Workspace {
                     .rounded(px(6.))
                     .border_1()
                     .border_color(if ignore_ws { theme::accent() } else { theme::border_strong() })
-                    .font_family(theme::UI_FONT)
+                    .font_family(theme::ui_font())
                     .text_size(px(13.))
                     .cursor_pointer()
                     .hover(|s| s.bg(theme::hover()))

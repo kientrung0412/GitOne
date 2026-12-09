@@ -870,6 +870,52 @@ impl Repo {
     }
 }
 
+// ---------------------------------------------------------------- config
+
+impl Repo {
+    /// Entries of one config scope ("local", "global", "system") in file order.
+    pub fn config_list(&self, scope: &str) -> Vec<(String, String)> {
+        let out = self
+            .run_raw(["config", &format!("--{scope}"), "--list", "-z"])
+            .map(|o| o.stdout)
+            .unwrap_or_default();
+        out.split('\0')
+            .filter(|e| !e.is_empty())
+            .map(|e| match e.split_once('\n') {
+                Some((k, v)) => (k.to_string(), v.to_string()),
+                None => (e.to_string(), String::new()),
+            })
+            .collect()
+    }
+
+    pub fn config_set(&self, key: &str, value: &str) -> Result<String> {
+        self.run(["config", "--local", key, value])
+    }
+
+    pub fn config_unset(&self, key: &str) -> Result<String> {
+        let out = self.run_raw(["config", "--local", "--unset-all", key])?;
+        // Exit code 5 means the key was not set: nothing to do.
+        if out.ok || out.stderr.trim().is_empty() {
+            Ok(String::new())
+        } else {
+            Err(anyhow!(error_text(&out)))
+        }
+    }
+
+    pub fn remotes_with_urls(&self) -> Vec<(String, String)> {
+        let mut out: Vec<(String, String)> = Vec::new();
+        for line in self.run(["remote", "-v"]).unwrap_or_default().lines() {
+            let mut it = line.split_whitespace();
+            if let (Some(name), Some(url)) = (it.next(), it.next()) {
+                if !out.iter().any(|(n, _)| n == name) {
+                    out.push((name.to_string(), url.to_string()));
+                }
+            }
+        }
+        out
+    }
+}
+
 // --------------------------------------------------------------------- shelf
 
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]

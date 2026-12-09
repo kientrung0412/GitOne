@@ -48,6 +48,9 @@ fn main() {
 
     Application::new().with_assets(ui::Assets).run(move |cx: &mut App| {
         load_fonts(cx);
+        if let Some(font) = app::Settings::load().ui_font {
+            theme::set_ui_font(&font);
+        }
         text_input::bind_keys(cx);
         app::bind_keys(cx);
 
@@ -91,6 +94,9 @@ fn load_fonts(cx: &mut App) {
         Cow::Borrowed(include_bytes!("../assets/fonts/Inter-Medium.otf").as_slice()),
         Cow::Borrowed(include_bytes!("../assets/fonts/Inter-SemiBold.otf").as_slice()),
         Cow::Borrowed(include_bytes!("../assets/fonts/JetBrainsMono-Regular.ttf").as_slice()),
+        Cow::Borrowed(include_bytes!("../assets/fonts/JetBrainsMono-Medium.ttf").as_slice()),
+        Cow::Borrowed(include_bytes!("../assets/fonts/JetBrainsMono-SemiBold.ttf").as_slice()),
+        Cow::Borrowed(include_bytes!("../assets/fonts/JetBrainsMono-Bold.ttf").as_slice()),
     ];
     if let Err(e) = cx.text_system().add_fonts(fonts) {
         eprintln!("gitlane: could not load bundled fonts: {e}");

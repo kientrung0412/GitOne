@@ -401,8 +401,8 @@ impl Workspace {
             .text_color(theme::text_muted())
             .child(div().w(px(graph_w + 70.)).flex_none().pl(px(graph_w)).child("COMMIT"))
             .child(div().flex_1())
-            .child(div().w(px(120.)).flex_none().child("AUTHOR"))
-            .child(div().w(px(122.)).flex_none().child("DATE"));
+            .child(div().w(px(130.)).flex_none().child("AUTHOR"))
+            .child(div().w(px(136.)).flex_none().child("DATE"));
 
         let n = self.log_rows.len();
         let list = if n == 0 {
@@ -494,12 +494,13 @@ impl Workspace {
                     .min_w_0()
                     .items_center()
                     .gap(px(6.))
+                    .pr(px(12.))
                     .overflow_hidden()
                     .child(labels)
-                    .child(div().whitespace_nowrap().overflow_hidden().child(c.subject.clone())),
+                    .child(div().flex_1().min_w_0().whitespace_nowrap().overflow_hidden().text_ellipsis().child(c.subject.clone())),
             )
-            .child(div().w(px(120.)).flex_none().whitespace_nowrap().overflow_hidden().text_color(theme::text_muted()).child(c.author.clone()))
-            .child(div().w(px(118.)).flex_none().whitespace_nowrap().text_color(theme::text_muted()).child(ui::format_time(c.time)))
+            .child(div().w(px(130.)).flex_none().pr(px(8.)).whitespace_nowrap().overflow_hidden().text_ellipsis().text_color(theme::text_muted()).child(c.author.clone()))
+            .child(div().w(px(132.)).flex_none().whitespace_nowrap().text_color(theme::text_muted()).child(ui::format_time(c.time)))
             .on_click(cx.listener(move |this, ev: &gpui::ClickEvent, w, cx| {
                 window_focus(this, w);
                 this.select_commit(hash.clone(), cx);

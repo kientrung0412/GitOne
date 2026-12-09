@@ -298,7 +298,7 @@ impl gpui::Render for TooltipView {
             .shadow_md()
             .text_size(px(12.))
             .text_color(theme::text())
-            .font_family(theme::UI_FONT)
+            .font_family(theme::ui_font())
             .child(self.0.clone())
     }
 }

@@ -5,4 +5,5 @@ pub mod diff_view;
 pub mod log;
 pub mod merge;
 pub mod rebase;
+pub mod settings;
 pub mod stash;

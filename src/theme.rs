@@ -2,8 +2,31 @@
 
 use gpui::{rgb, rgba, Hsla};
 
-pub const UI_FONT: &str = "Inter";
+use gpui::SharedString;
+use std::sync::Mutex;
+
 pub const MONO_FONT: &str = "JetBrains Mono";
+pub const DEFAULT_UI_FONT: &str = "JetBrains Mono";
+/// Fonts bundled with the app that can be picked in Settings.
+pub const UI_FONTS: [&str; 2] = ["JetBrains Mono", "Inter"];
+
+static UI_FONT: Mutex<String> = Mutex::new(String::new());
+
+/// The font used for the interface; JetBrains Mono unless changed in Settings.
+pub fn ui_font() -> SharedString {
+    let f = UI_FONT.lock().map(|g| g.clone()).unwrap_or_default();
+    if f.is_empty() {
+        SharedString::new_static(DEFAULT_UI_FONT)
+    } else {
+        SharedString::from(f)
+    }
+}
+
+pub fn set_ui_font(name: &str) {
+    if let Ok(mut g) = UI_FONT.lock() {
+        *g = name.to_string();
+    }
+}
 
 fn c(hex: u32) -> Hsla {
     rgb(hex).into()

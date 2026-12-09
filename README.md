@@ -14,7 +14,10 @@
 | **Rebase** | Interactive rebase trực quan: pick / reword / edit / squash / fixup / drop, di chuyển commit, xem trước kết quả, sửa message ngay trong dòng. |
 | **Merge** | Chọn nhánh, tùy chọn `--no-ff`, `--ff-only`, `--squash`, `--no-commit`, `--no-verify`, xem trước các commit sẽ vào và cảnh báo file có thể xung đột. |
 | **Conflicts** | Giải quyết xung đột 3 cột (Yours / Result / Theirs), nút `»` `«`, Accept both, Accept Yours/Theirs cho cả file, tự áp dụng các khối không xung đột, Continue / Abort merge, rebase, cherry-pick. |
+| **Settings** | Cấu hình git riêng của project (`git config --local`, ghi vào `.git/config`): identity (`user.name`, `user.email`, `user.signingkey`); các tùy chọn hay dùng như `core.autocrlf`, `pull.rebase`, `pull.ff`, `merge.ff`, `push.default`, `push.autoSetupRemote`, `fetch.prune`, `rebase.autoStash`, `rebase.updateRefs`, `commit.gpgsign`… kèm giá trị global đang được kế thừa; thêm / sửa / xóa remote; bảng toàn bộ entry local với Edit / Unset / Add entry. Chọn font giao diện (JetBrains Mono hoặc Inter). |
 | **Branches** | Popup nhánh trên thanh tiêu đề (tìm kiếm, gần đây, local, remote) với menu con: Checkout, New Branch, Checkout and Rebase, Compare, Diff với working tree, Rebase/Merge, Push, Rename, Delete. Trang quản lý nhánh và tag. |
+
+Giao diện dùng font **JetBrains Mono** (nhúng sẵn Regular / Medium / SemiBold / Bold, giấy phép OFL); có thể đổi sang Inter trong Settings → Appearance.
 
 Pull / Push / Fetch chạy nền, không khóa giao diện. Ô nhập văn bản hỗ trợ IME (gõ tiếng Việt bằng Unikey, ibus-bamboo, fcitx).
 
@@ -22,6 +25,7 @@ Pull / Push / Fetch chạy nền, không khóa giao diện. Ô nhập văn bản
 <img src="docs/screenshots/commit.png" width="49%"> <img src="docs/screenshots/rebase.png" width="49%">
 <img src="docs/screenshots/conflicts.png" width="49%"> <img src="docs/screenshots/branches.png" width="49%">
 <img src="docs/screenshots/stash.png" width="49%"> <img src="docs/screenshots/merge.png" width="49%">
+<img src="docs/screenshots/settings.png" width="49%">
 </p>
 
 ## Yêu cầu
@@ -65,7 +69,8 @@ File chạy nằm ở `target/release/gitlane` (Linux) hoặc `target\release\gi
 
 | Phím | Tác dụng |
 |---|---|
-| `Ctrl+1` … `Ctrl+7` | Chuyển tab Log, Commit, Stash, Rebase, Merge, Conflicts, Branches |
+| `Ctrl+1` … `Ctrl+8` | Chuyển tab Log, Commit, Stash, Rebase, Merge, Conflicts, Branches, Settings |
+| `Ctrl+,` | Mở Settings |
 | `Ctrl+Enter` | Commit (trong ô commit message) |
 | `F5` / `Ctrl+R` | Tải lại trạng thái repository |
 | `Ctrl+Shift+F` | Fetch tất cả remote |
@@ -85,7 +90,7 @@ src/
   conflict.rs     mô hình xung đột 3 chiều (từ git merge-file --diff3)
   text_input.rs   ô nhập văn bản một/nhiều dòng có hỗ trợ IME
   theme.rs, ui.rs màu sắc, icon, nút và widget dùng chung
-  views/          các màn hình: log, commit, stash, rebase, merge, conflicts, branches, diff_view
+  views/          các màn hình: log, commit, stash, rebase, merge, conflicts, branches, settings, diff_view
 ```
 
 Interactive rebase hoạt động bằng cách đặt `GIT_SEQUENCE_EDITOR` trỏ lại chính file chạy GitLane ở chế độ `--sequence-editor`, chép todo đã soạn vào file của git. Cách này chạy được cả trên Windows (qua `sh` đi kèm Git for Windows) lẫn Linux.

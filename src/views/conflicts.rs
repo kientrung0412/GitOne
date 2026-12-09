@@ -315,7 +315,16 @@ impl Workspace {
         };
 
         let render_cell = |cell: &Cell, column: u8, cx: &mut Context<Self>| -> AnyElement {
-            let base = div().flex().flex_1().min_w_0().h(px(ROW_H)).items_center().border_r_1().border_color(theme::border());
+            let base = div()
+                .flex()
+                .flex_1()
+                .min_w_0()
+                .h(px(ROW_H))
+                .items_center()
+                .border_r_1()
+                .border_color(theme::border())
+                // Theirs keeps a gutter on the left for its « buttons.
+                .when(column == 2, |d| d.pl(px(26.)));
             match cell.clone() {
                 Cell::Line { no, text, bg, dim } => base
                     .when_some(bg, |d, c| d.bg(c))
@@ -348,7 +357,12 @@ impl Workspace {
                     if ours {
                         base.child(line).child(code(text)).child(div().px(px(3.)).child(arrow)).into_any_element()
                     } else {
-                        base.child(div().px(px(3.)).child(arrow)).child(line).child(code(text)).into_any_element()
+                        // Overlay the arrow on the gutter so the code stays aligned with the other rows.
+                        base.relative()
+                            .child(line)
+                            .child(code(text))
+                            .child(div().absolute().left(px(3.)).top(px(2.)).child(arrow))
+                            .into_any_element()
                     }
                 }
                 Cell::Unresolved { block } => base
