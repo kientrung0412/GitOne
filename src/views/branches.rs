@@ -6,10 +6,71 @@ use gpui::{
 };
 
 use crate::app::{render_menu_panel, Act, Workspace};
+use crate::tree::{self, TreeRow};
 use crate::theme;
 use crate::ui::{self, Btn};
 
+/// Rows rendered per section before asking the user to filter.
+const PAGE_MAX: usize = 1500;
+
 impl Workspace {
+    /// Branch names as a tree grouped by `prefix/` folders and task keys
+    /// (`PROJ-123-…`), or flat when grouping is off or a filter is typed.
+    pub fn branch_tree(&self, scope: &str, names: &[(usize, &str)], filtering: bool, default_open: &dyn Fn(usize) -> bool) -> Vec<TreeRow> {
+        if self.settings.branches_flat || filtering {
+            return names.iter().map(|(i, n)| TreeRow::Leaf { item: *i, label: n.to_string(), depth: 0 }).collect();
+        }
+        let opts = tree::Options {
+            scope,
+            compress: false,
+            task_groups: true,
+            overrides: &self.branch_tree_open,
+            default_open,
+            expand_all: false,
+        };
+        tree::build(names, &opts)
+    }
+
+    /// A collapsible group row in a branch tree.
+    #[allow(clippy::too_many_arguments)]
+    pub fn branch_folder_row(
+        &self,
+        id: (&'static str, usize),
+        key: String,
+        label: String,
+        count: usize,
+        open: bool,
+        task: bool,
+        indent: f32,
+        height: f32,
+        cx: &mut Context<Self>,
+    ) -> gpui::Stateful<gpui::Div> {
+        div()
+            .id(id)
+            .flex()
+            .items_center()
+            .gap(px(6.))
+            .h(px(height))
+            .pl(px(indent))
+            .pr(px(8.))
+            .rounded(px(5.))
+            .cursor_pointer()
+            .hover(|s| s.bg(theme::hover()))
+            .child(ui::icon(if open { "icons/chevron-down.svg" } else { "icons/chevron-right.svg" }, 9., theme::text_muted()))
+            .child(if task {
+                div().flex_none().text_size(px(11.)).font_weight(gpui::FontWeight::BOLD).text_color(theme::purple()).child("#").into_any_element()
+            } else {
+                ui::icon("icons/folder.svg", 12., theme::text_muted()).into_any_element()
+            })
+            .child(div().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().when(task, |d| d.text_color(theme::purple_light())).child(label))
+            .child(div().flex_none().text_size(px(11.)).text_color(theme::text_faint()).child(count.to_string()))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                let now = this.branch_tree_open.get(&key).copied().unwrap_or(open);
+                this.branch_tree_open.insert(key.clone(), !now);
+                cx.notify();
+            }))
+    }
+
     pub fn render_branch_popup(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let q = self.branch_search.read(cx).text().to_lowercase();
         let matches = |s: &str| q.is_empty() || s.to_lowercase().contains(&q);
@@ -17,7 +78,7 @@ impl Workspace {
         let default = self.snap.default_branch.clone();
         let sub_open = self.branch_sub.as_ref().map(|(n, r, _)| (n.clone(), *r));
 
-        let item = |id: (&'static str, usize), name: String, remote: bool, track: String, star: bool, current: bool, cx: &mut Context<Self>| {
+        let item = |id: (&'static str, usize), name: String, label: String, indent: f32, remote: bool, track: String, star: bool, current: bool, cx: &mut Context<Self>| {
             let open = sub_open.as_ref() == Some(&(name.clone(), remote));
             let n = name.clone();
             div()
@@ -26,7 +87,8 @@ impl Workspace {
                 .items_center()
                 .gap(px(10.))
                 .mx(px(8.))
-                .px(px(10.))
+                .pl(px(10. + indent))
+                .pr(px(10.))
                 .h(px(30.))
                 .rounded(px(6.))
                 .cursor_pointer()
@@ -41,7 +103,7 @@ impl Workspace {
                         ui::icon("icons/branch.svg", 11., theme::text_faint()).into_any_element()
                     }),
                 )
-                .child(div().flex_1().whitespace_nowrap().overflow_hidden().child(name.clone()))
+                .child(div().flex_1().whitespace_nowrap().overflow_hidden().child(label))
                 .when(!track.is_empty(), |d| d.child(div().text_size(px(12.)).text_color(theme::text_muted()).child(track)))
                 .child(ui::icon("icons/chevron-right.svg", 9., theme::text_muted()))
                 .on_mouse_down(
@@ -95,22 +157,33 @@ impl Workspace {
             if !recent.is_empty() {
                 body = body.child(header("RECENT"));
                 for (i, r) in recent.into_iter().enumerate() {
-                    body = body.child(item(("bp-recent", i), r, false, String::new(), false, false, cx));
+                    body = body.child(item(("bp-recent", i), r.clone(), r, 0., false, String::new(), false, false, cx));
                 }
                 body = body.child(sep());
             }
         }
         body = body.child(header("LOCAL"));
-        for (i, b) in self.snap.branches.local.iter().enumerate().filter(|(_, b)| matches(&b.name)) {
-            let track = match (b.ahead, b.behind) {
-                (0, 0) => String::new(),
-                (a, 0) => format!("↑{a}"),
-                (0, bh) => format!("↓{bh}"),
-                (a, bh) => format!("↑{a} ↓{bh}"),
-            };
-            let star = default.as_deref() == Some(b.name.as_str());
-            let current = head.as_deref() == Some(b.name.as_str());
-            body = body.child(item(("bp-local", i), b.name.clone(), false, track, star, current, cx));
+        let filtering = !q.is_empty();
+        let names: Vec<(usize, &str)> =
+            self.snap.branches.local.iter().enumerate().filter(|(_, b)| matches(&b.name)).map(|(i, b)| (i, b.name.as_str())).collect();
+        for (ri, r) in self.branch_tree("popup-local", &names, filtering, &|_| true).into_iter().enumerate() {
+            match r {
+                TreeRow::Folder { key, label, depth, items, open, task } => {
+                    body = body.child(self.branch_folder_row(("bp-lfold", ri), key, label, items.len(), open, task, 10. + depth as f32 * 16., 28., cx).mx(px(8.)));
+                }
+                TreeRow::Leaf { item: i, label, depth } => {
+                    let b = &self.snap.branches.local[i];
+                    let track = match (b.ahead, b.behind) {
+                        (0, 0) => String::new(),
+                        (a, 0) => format!("↑{a}"),
+                        (0, bh) => format!("↓{bh}"),
+                        (a, bh) => format!("↑{a} ↓{bh}"),
+                    };
+                    let star = default.as_deref() == Some(b.name.as_str());
+                    let current = head.as_deref() == Some(b.name.as_str());
+                    body = body.child(item(("bp-local", i), b.name.clone(), label, depth as f32 * 16., false, track, star, current, cx));
+                }
+            }
         }
         if !self.snap.branches.remote.is_empty() {
             let remote_name = self.snap.branches.remotes.first().cloned().unwrap_or_else(|| "origin".into());
@@ -121,9 +194,28 @@ impl Workspace {
                     .pb(px(4.))
                     .child(ui::section_label(format!("REMOTE · {}", remote_name.to_uppercase()))),
             );
-            for (i, b) in self.snap.branches.remote.iter().enumerate().filter(|(_, b)| matches(&b.name)).take(60) {
-                let star = default.as_ref().map(|d| b.name.ends_with(&format!("/{d}"))).unwrap_or(false);
-                body = body.child(item(("bp-remote", i), b.name.clone(), true, String::new(), star, false, cx));
+            let names: Vec<(usize, &str)> = self
+                .snap
+                .branches
+                .remote
+                .iter()
+                .enumerate()
+                .filter(|(_, b)| matches(&b.name))
+                .map(|(i, b)| (i, b.name.as_str()))
+                .collect();
+            // Inside the remote folder, prefix groups start closed.
+            let rows = self.branch_tree("popup-remote", &names, filtering, &|d| d == 0);
+            for (ri, r) in rows.into_iter().take(300).enumerate() {
+                match r {
+                    TreeRow::Folder { key, label, depth, items, open, task } => {
+                        body = body.child(self.branch_folder_row(("bp-rfold", ri), key, label, items.len(), open, task, 10. + depth as f32 * 16., 28., cx).mx(px(8.)));
+                    }
+                    TreeRow::Leaf { item: i, label, depth } => {
+                        let b = &self.snap.branches.remote[i];
+                        let star = default.as_ref().map(|d| b.name.ends_with(&format!("/{d}"))).unwrap_or(false);
+                        body = body.child(item(("bp-remote", i), b.name.clone(), label, depth as f32 * 16., true, String::new(), star, false, cx));
+                    }
+                }
             }
         }
 
@@ -161,7 +253,7 @@ impl Workspace {
         let head = self.snap.head_branch.clone();
         let default = self.snap.default_branch.clone();
 
-        let row = |id: (&'static str, usize), name: String, kind: u8, upstream: String, track: String, time: i64, current: bool, star: bool, cx: &mut Context<Self>| {
+        let row = |id: (&'static str, usize), name: String, label: String, indent: f32, kind: u8, upstream: String, track: String, time: i64, current: bool, star: bool, cx: &mut Context<Self>| {
             let n = name.clone();
             let n2 = name.clone();
             let n3 = name.clone();
@@ -170,13 +262,14 @@ impl Workspace {
                 .flex()
                 .items_center()
                 .h(px(34.))
-                .px(px(16.))
+                .pl(px(16. + indent))
+                .pr(px(16.))
                 .border_b_1()
                 .border_color(theme::border())
                 .cursor_pointer()
                 .hover(|s| s.bg(theme::hover()))
                 .child(
-                    div().w(px(22.)).child(if star {
+                    div().w(px(22.)).flex_none().child(if star {
                         ui::icon("icons/star.svg", 11., theme::yellow()).into_any_element()
                     } else if current {
                         div().size(px(8.)).rounded_full().bg(theme::green()).into_any_element()
@@ -186,7 +279,7 @@ impl Workspace {
                         ui::icon("icons/branch.svg", 11., theme::text_faint()).into_any_element()
                     }),
                 )
-                .child(div().flex_1().min_w_0().whitespace_nowrap().overflow_hidden().when(current, |d| d.font_weight(gpui::FontWeight::SEMIBOLD)).child(name))
+                .child(div().flex_1().min_w_0().whitespace_nowrap().overflow_hidden().when(current, |d| d.font_weight(gpui::FontWeight::SEMIBOLD)).child(label))
                 .child(div().w(px(220.)).text_color(theme::text_muted()).whitespace_nowrap().overflow_hidden().child(upstream))
                 .child(div().w(px(90.)).text_color(theme::text_muted()).child(track))
                 .child(div().w(px(130.)).text_color(theme::text_muted()).child(if time > 0 { ui::format_time(time) } else { String::new() }))
@@ -229,17 +322,48 @@ impl Workspace {
                 .child(ui::section_label(title))
         };
 
+        let filtering = !q.is_empty();
+        let folder = |this: &Self, id: (&'static str, usize), r: &TreeRow, cx: &mut Context<Self>| -> Option<AnyElement> {
+            let TreeRow::Folder { key, label, depth, items, open, task } = r else { return None };
+            Some(
+                this.branch_folder_row(id, key.clone(), label.clone(), items.len(), *open, *task, 16. + *depth as f32 * 18., 32., cx)
+                    .rounded_none()
+                    .border_b_1()
+                    .border_color(theme::border())
+                    .into_any_element(),
+            )
+        };
+        let more = |n: usize| {
+            div()
+                .px(px(16.))
+                .py(px(8.))
+                .text_size(px(12.))
+                .text_color(theme::text_faint())
+                .child(format!("+{n} more — type in the filter to find them"))
+        };
+
         let mut list = div().id("branches-page").flex().flex_col().flex_1().overflow_y_scroll();
-        let local: Vec<_> = self.snap.branches.local.iter().filter(|b| matches(&b.name)).cloned().collect();
-        list = list.child(section(format!("LOCAL · {}", local.len())));
-        for (i, b) in local.iter().enumerate() {
+        let local = &self.snap.branches.local;
+        let names: Vec<(usize, &str)> = local.iter().enumerate().filter(|(_, b)| matches(&b.name)).map(|(i, b)| (i, b.name.as_str())).collect();
+        list = list.child(section(format!("LOCAL · {}", names.len())));
+        let rows = self.branch_tree("page-local", &names, filtering, &|_| true);
+        let hidden = rows.len().saturating_sub(PAGE_MAX);
+        for (ri, r) in rows.iter().take(PAGE_MAX).enumerate() {
+            if let Some(f) = folder(self, ("bpage-lfold", ri), r, cx) {
+                list = list.child(f);
+                continue;
+            }
+            let TreeRow::Leaf { item, label, depth } = r else { continue };
+            let b = &local[*item];
             let track = match (b.ahead, b.behind) {
                 (0, 0) => String::new(),
                 (a, bh) => format!("↑{a} ↓{bh}"),
             };
             list = list.child(row(
-                ("bpage-local", i),
+                ("bpage-local", *item),
                 b.name.clone(),
+                label.clone(),
+                *depth as f32 * 18.,
                 0,
                 b.upstream.clone().unwrap_or_default(),
                 track,
@@ -249,21 +373,52 @@ impl Workspace {
                 cx,
             ));
         }
-        let remote: Vec<_> = self.snap.branches.remote.iter().filter(|b| matches(&b.name)).cloned().collect();
-        if !remote.is_empty() {
-            list = list.child(section(format!("REMOTE · {}", remote.len())));
-            for (i, b) in remote.iter().enumerate().take(500) {
-                list = list.child(row(("bpage-remote", i), b.name.clone(), 1, String::new(), String::new(), b.time, false, false, cx));
-            }
+        if hidden > 0 {
+            list = list.child(more(hidden));
         }
-        let tags: Vec<_> = self.snap.branches.tags.iter().filter(|t| matches(t)).cloned().collect();
-        if !tags.is_empty() {
-            list = list.child(section(format!("TAGS · {}", tags.len())));
-            for (i, t) in tags.iter().enumerate().take(300) {
-                list = list.child(row(("bpage-tag", i), t.clone(), 2, String::new(), String::new(), 0, false, false, cx));
+
+        let remote = &self.snap.branches.remote;
+        let names: Vec<(usize, &str)> = remote.iter().enumerate().filter(|(_, b)| matches(&b.name)).map(|(i, b)| (i, b.name.as_str())).collect();
+        if !names.is_empty() {
+            list = list.child(section(format!("REMOTE · {}", names.len())));
+            // Remote names are open, their prefix folders start closed.
+            let rows = self.branch_tree("page-remote", &names, filtering, &|d| d == 0);
+            let hidden = rows.len().saturating_sub(PAGE_MAX);
+            for (ri, r) in rows.iter().take(PAGE_MAX).enumerate() {
+                if let Some(f) = folder(self, ("bpage-rfold", ri), r, cx) {
+                    list = list.child(f);
+                    continue;
+                }
+                let TreeRow::Leaf { item, label, depth } = r else { continue };
+                let b = &remote[*item];
+                list = list.child(row(("bpage-remote", *item), b.name.clone(), label.clone(), *depth as f32 * 18., 1, String::new(), String::new(), b.time, false, false, cx));
+            }
+            if hidden > 0 {
+                list = list.child(more(hidden));
             }
         }
 
+        let tags = &self.snap.branches.tags;
+        let names: Vec<(usize, &str)> = tags.iter().enumerate().filter(|(_, t)| matches(t)).map(|(i, t)| (i, t.as_str())).collect();
+        if !names.is_empty() {
+            list = list.child(section(format!("TAGS · {}", names.len())));
+            let rows = self.branch_tree("page-tags", &names, filtering, &|_| false);
+            let hidden = rows.len().saturating_sub(PAGE_MAX);
+            for (ri, r) in rows.iter().take(PAGE_MAX).enumerate() {
+                if let Some(f) = folder(self, ("bpage-tfold", ri), r, cx) {
+                    list = list.child(f);
+                    continue;
+                }
+                let TreeRow::Leaf { item, label, depth } = r else { continue };
+                let t = &tags[*item];
+                list = list.child(row(("bpage-tag", *item), t.clone(), label.clone(), *depth as f32 * 18., 2, String::new(), String::new(), 0, false, false, cx));
+            }
+            if hidden > 0 {
+                list = list.child(more(hidden));
+            }
+        }
+
+        let flat = self.settings.branches_flat;
         div()
             .flex()
             .flex_col()
@@ -280,6 +435,14 @@ impl Workspace {
                     .border_color(theme::border())
                     .child(div().text_size(px(16.)).font_weight(gpui::FontWeight::SEMIBOLD).child("Branches"))
                     .child(div().w(px(300.)).child(self.branch_page_search.clone()))
+                    .child(
+                        ui::button("bpage-group", if flat { "Group by prefix / task" } else { "Flat list" }, Btn::Default)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.settings.branches_flat = !this.settings.branches_flat;
+                                this.settings.save();
+                                cx.notify();
+                            })),
+                    )
                     .child(div().flex_1())
                     .child(ui::button("bpage-new", "New Branch…", Btn::Primary).on_click(cx.listener(|this, _, w, cx| this.dispatch(Act::PromptNewBranch, w, cx))))
                     .child(ui::button("bpage-rev", "Checkout Tag or Revision…", Btn::Default).on_click(cx.listener(|this, _, w, cx| this.dispatch(Act::PromptCheckoutRevision, w, cx))))

@@ -9,6 +9,7 @@ mod git;
 mod graph;
 mod highlight;
 mod text_file;
+mod tree;
 mod text_input;
 mod theme;
 mod ui;

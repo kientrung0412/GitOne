@@ -203,7 +203,18 @@ impl Workspace {
         // Local
         list = list.child(group(self, "local", "Local".into(), cx));
         if !self.collapsed.contains("local") {
-            for (i, b) in self.snap.branches.local.iter().enumerate() {
+            let names: Vec<(usize, &str)> = self.snap.branches.local.iter().enumerate().map(|(i, b)| (i, b.name.as_str())).collect();
+            let rows = self.branch_tree("side-local", &names, false, &|_| true);
+            let hidden = rows.len().saturating_sub(SIDEBAR_MAX);
+            for (ri, r) in rows.into_iter().take(SIDEBAR_MAX).enumerate() {
+                let (i, label, depth) = match r {
+                    crate::tree::TreeRow::Folder { key, label, depth, items, open, task } => {
+                        list = list.child(self.branch_folder_row(("side-lfold", ri), key, label, items.len(), open, task, 10. + depth as f32 * 14., 26., cx));
+                        continue;
+                    }
+                    crate::tree::TreeRow::Leaf { item, label, depth } => (item, label, depth),
+                };
+                let b = &self.snap.branches.local[i];
                 let name = b.name.clone();
                 let selected = current_filter.as_deref() == Some(name.as_str());
                 let is_default = default.as_deref() == Some(name.as_str());
@@ -216,7 +227,7 @@ impl Workspace {
                 let n1 = name.clone();
                 let n2 = name.clone();
                 list = list.child(
-                    row(("side-local", i), name.clone(), 24., selected)
+                    row(("side-local", i), label, 24. + depth as f32 * 14., selected)
                         .when(head.as_deref() == Some(name.as_str()), |d| d.font_weight(gpui::FontWeight::SEMIBOLD))
                         .when(is_default, |d| d.child(ui::icon("icons/star.svg", 11., theme::yellow())))
                         .when(!track.is_empty(), |d| d.child(div().text_size(px(12.)).text_color(theme::text_muted()).child(track)))
@@ -233,6 +244,9 @@ impl Workspace {
                         })),
                 );
             }
+            if hidden > 0 {
+                list = list.child(more_hint(hidden, "branches"));
+            }
         }
 
         // Remotes, grouped by remote name.
@@ -240,21 +254,38 @@ impl Workspace {
         if remotes.is_empty() && !self.snap.branches.remote.is_empty() {
             remotes.push("origin".into());
         }
-        for (ri, remote) in remotes.iter().enumerate() {
-            let key: &'static str = if ri == 0 { "remote0" } else if ri == 1 { "remote1" } else { "remote2" };
+        for (ri_index, remote) in remotes.iter().enumerate() {
+            let key: &'static str = if ri_index == 0 { "remote0" } else if ri_index == 1 { "remote1" } else { "remote2" };
             list = list.child(group(self, key, format!("Remote · {remote}"), cx));
             if self.collapsed.contains(key) {
                 continue;
             }
             let prefix = format!("{remote}/");
-            let total = self.snap.branches.remote.iter().filter(|b| b.name.starts_with(&prefix)).count();
-            for (i, b) in self.snap.branches.remote.iter().enumerate().filter(|(_, b)| b.name.starts_with(&prefix)).take(SIDEBAR_MAX) {
-                let name = b.name.clone();
+            let names: Vec<(usize, &str)> = self
+                .snap
+                .branches
+                .remote
+                .iter()
+                .enumerate()
+                .filter_map(|(i, b)| b.name.strip_prefix(&prefix).map(|n| (i, n)))
+                .collect();
+            let scope = format!("side-remote-{remote}");
+            let rows = self.branch_tree(&scope, &names, false, &|_| false);
+            let hidden = rows.len().saturating_sub(SIDEBAR_MAX);
+            for (ri, r) in rows.into_iter().take(SIDEBAR_MAX).enumerate() {
+                let (i, label, depth) = match r {
+                    crate::tree::TreeRow::Folder { key, label, depth, items, open, task } => {
+                        list = list.child(self.branch_folder_row(("side-rfold", ri_index * 100000 + ri), key, label, items.len(), open, task, 10. + depth as f32 * 14., 26., cx));
+                        continue;
+                    }
+                    crate::tree::TreeRow::Leaf { item, label, depth } => (item, label, depth),
+                };
+                let name = self.snap.branches.remote[i].name.clone();
                 let selected = current_filter.as_deref() == Some(name.as_str());
                 let n1 = name.clone();
                 let n2 = name.clone();
                 list = list.child(
-                    row(("side-remote", ri * 10000 + i), name.clone(), 24., selected)
+                    row(("side-remote", i), label, 24. + depth as f32 * 14., selected)
                         .on_click(cx.listener(move |this, ev: &gpui::ClickEvent, w, cx| {
                             if ev.click_count() >= 2 {
                                 this.dispatch(Act::CheckoutRemote(n1.clone()), w, cx);
@@ -268,8 +299,8 @@ impl Workspace {
                         })),
                 );
             }
-            if total > SIDEBAR_MAX {
-                list = list.child(more_hint(total - SIDEBAR_MAX, "branches"));
+            if hidden > 0 {
+                list = list.child(more_hint(hidden, "branches"));
             }
         }
 
@@ -277,13 +308,23 @@ impl Workspace {
         if !self.snap.branches.tags.is_empty() {
             list = list.child(group(self, "tags", "Tags".into(), cx));
             if !self.collapsed.contains("tags") {
-                for (i, t) in self.snap.branches.tags.iter().enumerate().take(SIDEBAR_MAX) {
-                    let name = t.clone();
+                let names: Vec<(usize, &str)> = self.snap.branches.tags.iter().enumerate().map(|(i, t)| (i, t.as_str())).collect();
+                let rows = self.branch_tree("side-tags", &names, false, &|_| false);
+                let rows_total = rows.len();
+                for (ri, r) in rows.into_iter().take(SIDEBAR_MAX).enumerate() {
+                    let (i, label, depth) = match r {
+                        crate::tree::TreeRow::Folder { key, label, depth, items, open, task } => {
+                            list = list.child(self.branch_folder_row(("side-tfold", ri), key, label, items.len(), open, task, 10. + depth as f32 * 14., 26., cx));
+                            continue;
+                        }
+                        crate::tree::TreeRow::Leaf { item, label, depth } => (item, label, depth),
+                    };
+                    let name = self.snap.branches.tags[i].clone();
                     let selected = current_filter.as_deref() == Some(name.as_str());
                     let n1 = name.clone();
                     let n2 = name.clone();
                     list = list.child(
-                        row(("side-tag", i), name.clone(), 24., selected)
+                        row(("side-tag", i), label, 24. + depth as f32 * 14., selected)
                             .on_click(cx.listener(move |this, _, w, cx| this.dispatch(Act::SetLogBranch(Some(n1.clone())), w, cx)))
                             .on_mouse_down(MouseButton::Right, cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
                                 let items = this.tag_menu_items(&n2);
@@ -291,7 +332,7 @@ impl Workspace {
                             })),
                     );
                 }
-                let n = self.snap.branches.tags.len();
+                let n = rows_total;
                 if n > SIDEBAR_MAX {
                     list = list.child(more_hint(n - SIDEBAR_MAX, "tags"));
                 }

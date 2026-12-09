@@ -1,6 +1,6 @@
 //! The main window: state, data loading, git operations and window chrome.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 use std::path::PathBuf;
 use std::time::Duration;
@@ -462,6 +462,12 @@ pub struct Settings {
     pub ui_font: Option<String>,
     #[serde(default)]
     pub layout: Layout,
+    /// Changed files as a flat list instead of a directory tree.
+    #[serde(default)]
+    pub commit_flat: bool,
+    /// Branches as a flat list instead of grouped by prefix / task.
+    #[serde(default)]
+    pub branches_flat: bool,
 }
 
 /// Sizes of resizable panels, remembered between sessions.
@@ -534,6 +540,12 @@ pub struct Workspace {
     pub log_detail: Option<CommitDetail>,
     pub log_scroll: UniformListScrollHandle,
     pub collapsed: HashSet<&'static str>,
+    /// Open state of folders in the changed-files tree.
+    pub commit_tree_open: HashMap<String, bool>,
+    pub commit_filter: Entity<TextInput>,
+    pub commit_rows: Vec<crate::views::commit::CommitRow>,
+    /// Open state of branch groups (Branches page, sidebar, popup).
+    pub branch_tree_open: HashMap<String, bool>,
 
     // commit
     pub commit_checked: HashSet<String>,
@@ -609,6 +621,7 @@ impl Workspace {
         let merge_msg = cx.new(|cx| TextInput::new(cx, "Merge commit message", true).mono().rows(4));
         let branch_search = cx.new(|cx| TextInput::new(cx, "Search branches and actions", false));
         let branch_page_search = cx.new(|cx| TextInput::new(cx, "Filter branches", false).small());
+        let commit_filter = cx.new(|cx| TextInput::new(cx, "Filter files", false).small());
 
         let mut subs = Vec::new();
         let commit_pane = cx.new(|cx| crate::views::diff_pane::DiffPane::new(true, cx));
@@ -659,6 +672,9 @@ impl Workspace {
         subs.push(cx.subscribe_in(&branch_page_search, window, |_this: &mut Self, _, _ev: &InputEvent, _w, cx| {
             cx.notify();
         }));
+        subs.push(cx.subscribe_in(&commit_filter, window, |_this: &mut Self, _, _ev: &InputEvent, _w, cx| {
+            cx.notify();
+        }));
         subs.push(cx.observe_window_activation(window, |this: &mut Self, window, cx| {
             if window.is_window_active() && this.modal.is_none() {
                 this.reload(cx);
@@ -686,6 +702,10 @@ impl Workspace {
             log_fetching: false,
             detail_generation: 0,
             collapsed: HashSet::new(),
+            commit_tree_open: HashMap::new(),
+            commit_filter,
+            commit_rows: Vec::new(),
+            branch_tree_open: HashMap::new(),
             commit_checked: HashSet::new(),
             known_paths: HashSet::new(),
             commit_file: None,

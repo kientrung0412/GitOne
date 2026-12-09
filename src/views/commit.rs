@@ -1,13 +1,30 @@
 //! Commit screen: changed files, diff against HEAD and the commit form.
 
-use gpui::{div, prelude::*, px, AnyElement, Context, MouseButton, MouseDownEvent, Window};
+use std::collections::HashMap;
+
+use gpui::{div, prelude::*, px, uniform_list, AnyElement, Context, MouseButton, MouseDownEvent, Window};
 
 use crate::app::{Act, MenuItem, Workspace};
 use crate::app::Split;
 use crate::views::diff_pane::DiffSource;
 use crate::git::{ChangedFile, FileStatus};
+use crate::tree::{self, TreeRow};
 use crate::theme;
 use crate::ui::{self, Btn};
+
+/// A row of the changed-files list.
+#[derive(Clone)]
+pub enum CommitRow {
+    /// "Changes" / "Unversioned files".
+    Group { key: &'static str, title: String, open: bool, items: Vec<usize> },
+    Folder { key: String, label: String, depth: usize, items: Vec<usize>, open: bool },
+    /// Index into the status list.
+    File { idx: usize, depth: usize, flat: bool },
+}
+
+const ROW_H: f32 = 28.;
+/// Above this many files, folders below the top level start closed.
+const BIG_TREE: usize = 1500;
 
 impl Workspace {
     /// Point the diff pane at the selected changed file (it loads in the background).
@@ -37,7 +54,188 @@ impl Workspace {
         cx.notify();
     }
 
-    fn file_row(&self, i: usize, f: &ChangedFile, cx: &mut Context<Self>) -> AnyElement {
+    fn check_state(&self, items: &[usize]) -> Option<bool> {
+        let n = items.iter().filter(|i| self.snap.status.get(**i).is_some_and(|f| self.commit_checked.contains(&f.path))).count();
+        if n == 0 {
+            Some(false)
+        } else if n == items.len() {
+            Some(true)
+        } else {
+            None
+        }
+    }
+
+    fn set_checked(&mut self, items: &[usize], on: bool) {
+        for i in items {
+            if let Some(f) = self.snap.status.get(*i) {
+                if on {
+                    self.commit_checked.insert(f.path.clone());
+                } else {
+                    self.commit_checked.remove(&f.path);
+                }
+            }
+        }
+    }
+
+    fn paths_of(&self, items: &[usize]) -> Vec<String> {
+        items.iter().filter_map(|i| self.snap.status.get(*i)).map(|f| f.path.clone()).collect()
+    }
+
+    /// Rebuilds the visible rows from the status list, filter and open folders.
+    fn build_commit_rows(&mut self, cx: &mut Context<Self>) {
+        let filter = self.commit_filter.read(cx).text().to_lowercase();
+        let filtering = !filter.is_empty();
+        let flat = self.settings.commit_flat;
+        let mut rows = Vec::new();
+        for (key, title, untracked) in [("changes", "Changes", false), ("unversioned", "Unversioned files", true)] {
+            let items: Vec<usize> = self
+                .snap
+                .status
+                .iter()
+                .enumerate()
+                .filter(|(_, f)| (f.status == FileStatus::Untracked) == untracked)
+                .filter(|(_, f)| !filtering || f.path.to_lowercase().contains(&filter))
+                .map(|(i, _)| i)
+                .collect();
+            if items.is_empty() {
+                continue;
+            }
+            let open = filtering || !self.collapsed.contains(key);
+            rows.push(CommitRow::Group { key, title: format!("{title} · {}", items.len()), open, items: items.clone() });
+            if !open {
+                continue;
+            }
+            if flat {
+                rows.extend(items.iter().map(|&idx| CommitRow::File { idx, depth: 0, flat: true }));
+                continue;
+            }
+            let names: Vec<(usize, &str)> = items.iter().map(|&i| (i, self.snap.status[i].path.as_str())).collect();
+            let big = items.len() > BIG_TREE;
+            let default_open = move |depth: usize| !big || depth == 0;
+            let opts = tree::Options {
+                scope: key,
+                compress: true,
+                task_groups: false,
+                overrides: &self.commit_tree_open,
+                default_open: &default_open,
+                expand_all: filtering,
+            };
+            for r in tree::build(&names, &opts) {
+                rows.push(match r {
+                    TreeRow::Folder { key, label, depth, items, open, .. } => CommitRow::Folder { key, label, depth, items, open },
+                    TreeRow::Leaf { item, depth, .. } => CommitRow::File { idx: item, depth, flat: false },
+                });
+            }
+        }
+        self.commit_rows = rows;
+    }
+
+    /// Opens or closes every folder of the tree.
+    fn set_all_folders(&mut self, open: bool, cx: &mut Context<Self>) {
+        let all_open = HashMap::new();
+        for (key, untracked) in [("changes", false), ("unversioned", true)] {
+            let names: Vec<(usize, &str)> = self
+                .snap
+                .status
+                .iter()
+                .enumerate()
+                .filter(|(_, f)| (f.status == FileStatus::Untracked) == untracked)
+                .map(|(i, f)| (i, f.path.as_str()))
+                .collect();
+            let opts = tree::Options { scope: key, compress: true, task_groups: false, overrides: &all_open, default_open: &|_| true, expand_all: true };
+            let keys: Vec<String> = tree::build(&names, &opts)
+                .into_iter()
+                .filter_map(|r| match r {
+                    TreeRow::Folder { key, .. } => Some(key),
+                    _ => None,
+                })
+                .collect();
+            for k in keys {
+                self.commit_tree_open.insert(k, open);
+            }
+        }
+        cx.notify();
+    }
+
+    fn render_commit_row(&mut self, ix: usize, cx: &mut Context<Self>) -> AnyElement {
+        let Some(row) = self.commit_rows.get(ix).cloned() else { return div().into_any_element() };
+        match row {
+            CommitRow::Group { key, title, open, items } => {
+                let state = self.check_state(&items);
+                div()
+                    .id(("cgroup", ix))
+                    .w_full()
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .h(px(ROW_H))
+                    .px(px(10.))
+                    .cursor_pointer()
+                    .child(ui::icon(if open { "icons/chevron-down.svg" } else { "icons/chevron-right.svg" }, 9., theme::text_muted()))
+                    .child(div().flex_1().child(title))
+                    .child(ui::checkbox3(("cgroup-check", ix), state).on_click(cx.listener(move |this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.set_checked(&items, state != Some(true));
+                        cx.notify();
+                    })))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if !this.collapsed.remove(key) {
+                            this.collapsed.insert(key);
+                        }
+                        cx.notify();
+                    }))
+                    .into_any_element()
+            }
+            CommitRow::Folder { key, label, depth, items, open } => {
+                let state = self.check_state(&items);
+                let count = items.len();
+                let items2 = items.clone();
+                div()
+                    .id(("cfolder", ix))
+                    .w_full()
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .h(px(ROW_H))
+                    .pl(px(14. + depth as f32 * 16.))
+                    .pr(px(8.))
+                    .rounded(px(4.))
+                    .cursor_pointer()
+                    .hover(|s| s.bg(theme::hover()))
+                    .child(ui::icon(if open { "icons/chevron-down.svg" } else { "icons/chevron-right.svg" }, 9., theme::text_muted()))
+                    .child(ui::checkbox3(("cfolder-check", ix), state).on_click(cx.listener(move |this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.set_checked(&items, state != Some(true));
+                        cx.notify();
+                    })))
+                    .child(ui::icon("icons/folder.svg", 13., theme::text_muted()))
+                    .child(div().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(label))
+                    .child(div().flex_none().text_size(px(12.)).text_color(theme::text_faint()).child(count.to_string()))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        let now = this.commit_tree_open.get(&key).copied();
+                        this.commit_tree_open.insert(key.clone(), !now.unwrap_or(open));
+                        cx.notify();
+                    }))
+                    .on_mouse_down(MouseButton::Right, cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                        let paths = this.paths_of(&items2);
+                        let items = vec![
+                            MenuItem::new(format!("Rollback {} file{}…", paths.len(), if paths.len() == 1 { "" } else { "s" }), Act::DiscardFiles(paths)).danger(),
+                            MenuItem::sep(),
+                            MenuItem::new("Stash Changes…", Act::PromptStash),
+                            MenuItem::new("Shelve Changes…", Act::PromptShelve),
+                        ];
+                        this.open_menu(ev.position, items, cx);
+                    }))
+                    .into_any_element()
+            }
+            CommitRow::File { idx, depth, flat } => match self.snap.status.get(idx).cloned() {
+                Some(f) => self.file_row(ix, &f, depth, flat, cx),
+                None => div().into_any_element(),
+            },
+        }
+    }
+
+    fn file_row(&self, i: usize, f: &ChangedFile, depth: usize, flat: bool, cx: &mut Context<Self>) -> AnyElement {
         let checked = self.commit_checked.contains(&f.path);
         let selected = self.commit_file.as_deref() == Some(f.path.as_str());
         let (name, dir) = ui::split_path(&f.path);
@@ -45,15 +243,17 @@ impl Workspace {
         let p2 = f.path.clone();
         let p3 = f.path.clone();
         let color = ui::status_color(f.status);
+        // Files line up with the folder names above them (past chevron and checkbox).
+        let indent = if flat { 18. } else { 14. + depth as f32 * 16. + 15. };
         div()
             .id(("cfile", i))
+            .w_full()
             .flex()
             .items_center()
             .gap(px(8.))
-            .h(px(29.))
-            .pl(px(18.))
+            .h(px(ROW_H))
+            .pl(px(indent))
             .pr(px(8.))
-            .mx(px(4.))
             .rounded(px(4.))
             .cursor_pointer()
             .when(selected, |d| d.bg(theme::selected()))
@@ -72,7 +272,7 @@ impl Workspace {
                     .whitespace_nowrap()
                     .child(name),
             )
-            .child(div().text_color(theme::text_muted()).text_size(px(12.)).whitespace_nowrap().overflow_hidden().child(dir))
+            .when(flat, |d| d.child(div().text_color(theme::text_muted()).text_size(px(12.)).whitespace_nowrap().overflow_hidden().child(dir)))
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.commit_file = Some(p2.clone());
                 this.load_commit_diff(cx);
@@ -90,79 +290,63 @@ impl Workspace {
     }
 
     pub fn render_commit(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let tracked: Vec<ChangedFile> = self.snap.status.iter().filter(|f| f.status != FileStatus::Untracked).cloned().collect();
-        let untracked: Vec<ChangedFile> = self.snap.status.iter().filter(|f| f.status == FileStatus::Untracked).cloned().collect();
         let total = self.snap.status.len();
         let selected_n = self.snap.status.iter().filter(|f| self.commit_checked.contains(&f.path)).count();
         // The "list of files" snippet offers the files that will be committed.
         let checked: Vec<String> =
             self.snap.status.iter().filter(|f| self.commit_checked.contains(&f.path)).take(200).map(|f| f.path.clone()).collect();
         self.commit_msg.update(cx, |i, _| i.set_snippet_files(checked));
-        let changes_open = !self.collapsed.contains("changes");
-        let unver_open = !self.collapsed.contains("unversioned");
 
-        let group = |key: &'static str, title: String, open: bool, all_checked: bool, paths: Vec<String>, cx: &mut Context<Self>| {
+        self.build_commit_rows(cx);
+        let n = self.commit_rows.len();
+        let list: AnyElement = if total == 0 {
             div()
-                .id(key)
-                .flex()
-                .items_center()
-                .gap(px(6.))
-                .h(px(28.))
-                .px(px(10.))
-                .cursor_pointer()
-                .child(ui::icon(if open { "icons/chevron-down.svg" } else { "icons/chevron-right.svg" }, 9., theme::text_muted()))
-                .child(div().flex_1().child(title))
-                .child(ui::checkbox((key, 1usize), all_checked).on_click(cx.listener(move |this, _, _, cx| {
-                    cx.stop_propagation();
-                    if all_checked {
-                        for p in &paths {
-                            this.commit_checked.remove(p);
-                        }
-                    } else {
-                        for p in &paths {
-                            this.commit_checked.insert(p.clone());
-                        }
-                    }
-                    cx.notify();
-                })))
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    if !this.collapsed.remove(key) {
-                        this.collapsed.insert(key);
-                    }
-                    cx.notify();
-                }))
+                .flex_1()
+                .p(px(16.))
+                .text_color(theme::text_muted())
+                .child(if self.amend { "No local changes. Amend will only change the message." } else { "No local changes." })
+                .into_any_element()
+        } else if n == 0 {
+            div().flex_1().p(px(16.)).text_color(theme::text_muted()).child("No files match the filter.").into_any_element()
+        } else {
+            uniform_list(
+                "commit-files",
+                n,
+                cx.processor(|this, range: std::ops::Range<usize>, _window, cx| {
+                    range.map(|ix| this.render_commit_row(ix, cx)).collect::<Vec<_>>()
+                }),
+            )
+            .flex_1()
+            .min_h_0()
+            .px(px(4.))
+            .py(px(4.))
+            .into_any_element()
         };
 
-        let tracked_paths: Vec<String> = tracked.iter().map(|f| f.path.clone()).collect();
-        let untracked_paths: Vec<String> = untracked.iter().map(|f| f.path.clone()).collect();
-        let tracked_all = !tracked.is_empty() && tracked_paths.iter().all(|p| self.commit_checked.contains(p));
-        let untracked_all = !untracked.is_empty() && untracked_paths.iter().all(|p| self.commit_checked.contains(p));
-
-        let mut list = div().id("commit-files").flex().flex_col().flex_1().min_h_0().overflow_y_scroll().py(px(6.));
-        if total == 0 {
-            list = list.child(
-                div()
-                    .p(px(16.))
-                    .text_color(theme::text_muted())
-                    .child(if self.amend { "No local changes. Amend will only change the message." } else { "No local changes." }),
+        let flat = self.settings.commit_flat;
+        let toolbar = div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(px(2.))
+            .px(px(8.))
+            .py(px(6.))
+            .border_b_1()
+            .border_color(theme::border())
+            .child(div().flex_1().min_w_0().mr(px(4.)).child(self.commit_filter.clone()))
+            .when(!flat, |d| {
+                d.child(ui::icon_button("c-expand", "icons/expand.svg").tooltip(ui::tooltip("Expand all")).on_click(cx.listener(|this, _, _, cx| this.set_all_folders(true, cx))))
+                    .child(ui::icon_button("c-collapse", "icons/collapse.svg").tooltip(ui::tooltip("Collapse all")).on_click(cx.listener(|this, _, _, cx| this.set_all_folders(false, cx))))
+            })
+            .child(
+                ui::icon_button("c-view", if flat { "icons/tree.svg" } else { "icons/list.svg" })
+                    .tooltip(ui::tooltip(if flat { "Group by directory" } else { "Flat list" }))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.settings.commit_flat = !this.settings.commit_flat;
+                        this.settings.save();
+                        cx.notify();
+                    })),
             );
-        }
-        if !tracked.is_empty() {
-            list = list.child(group("changes", format!("Changes · {}", tracked.len()), changes_open, tracked_all, tracked_paths, cx));
-            if changes_open {
-                for (i, f) in tracked.iter().enumerate() {
-                    list = list.child(self.file_row(i, f, cx));
-                }
-            }
-        }
-        if !untracked.is_empty() {
-            list = list.child(group("unversioned", format!("Unversioned files · {}", untracked.len()), unver_open, untracked_all, untracked_paths, cx));
-            if unver_open {
-                for (i, f) in untracked.iter().enumerate() {
-                    list = list.child(self.file_row(10000 + i, f, cx));
-                }
-            }
-        }
 
         let checked_paths: Vec<String> = self.commit_checked.iter().cloned().collect();
         let left_header = div()
@@ -236,7 +420,8 @@ impl Workspace {
             .w(px(self.settings.layout.commit_list_w))
             .flex_none()
             .child(left_header)
-            .child(list)
+            .child(toolbar)
+            .child(div().flex().flex_col().flex_1().min_h_0().child(list))
             .child(self.splitter("split-commit-msg", Split::CommitMsg, cx))
             .child(form);
 

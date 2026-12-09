@@ -33,6 +33,11 @@ const ICONS: &[(&str, &str)] = &[
     ("icons/close.svg", r#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="black" stroke-width="2.4" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg>"#),
     ("icons/popout.svg", r#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="black" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 4h6v6M20 4l-9 9"/><path d="M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5"/></svg>"#),
     ("icons/terminal.svg", r#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="black" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M7 9l3 3-3 3M12 15h5"/></svg>"#),
+    ("icons/tree.svg", r#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="black" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 4h6M7 4v14h5M7 11h5"/><rect x="13" y="8.5" width="7" height="5" rx="1"/><rect x="13" y="15.5" width="7" height="5" rx="1"/></svg>"#),
+    ("icons/list.svg", r#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="black" stroke-width="2" stroke-linecap="round"><path d="M8 6h12M8 12h12M8 18h12M4 6h.01M4 12h.01M4 18h.01"/></svg>"#),
+    ("icons/expand.svg", r#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="black" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M7 9l5-5 5 5M7 15l5 5 5-5"/></svg>"#),
+    ("icons/collapse.svg", r#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="black" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M7 4l5 5 5-5M7 20l5-5 5 5"/></svg>"#),
+    ("icons/minus.svg", r#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="black" stroke-width="3" stroke-linecap="round"><path d="M6 12h12"/></svg>"#),
     ("icons/dots.svg", r#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="black"><circle cx="5" cy="12" r="2"/><circle cx="12" cy="12" r="2"/><circle cx="19" cy="12" r="2"/></svg>"#),
 ];
 
@@ -159,6 +164,24 @@ pub fn checkbox(id: impl Into<ElementId>, checked: bool) -> Stateful<Div> {
         .cursor_pointer()
         .when(checked, |d| d.bg(theme::accent()).child(icon("icons/check.svg", 11., theme::white())))
         .when(!checked, |d| d.border_1().border_color(theme::text_faint()).bg(theme::input_bg()))
+}
+
+/// Checkbox with a third, partly-checked state (`None`).
+pub fn checkbox3(id: impl Into<ElementId>, state: Option<bool>) -> Stateful<Div> {
+    match state {
+        Some(c) => checkbox(id, c),
+        None => div()
+            .id(id.into())
+            .flex()
+            .flex_none()
+            .items_center()
+            .justify_center()
+            .size(px(14.))
+            .rounded(px(3.))
+            .cursor_pointer()
+            .bg(theme::accent())
+            .child(icon("icons/minus.svg", 11., theme::white())),
+    }
 }
 
 pub fn section_label(text: impl Into<SharedString>) -> Div {
