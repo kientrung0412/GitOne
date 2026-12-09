@@ -14,7 +14,8 @@ pub struct TextFile {
 
 impl TextFile {
     pub fn load(path: &Path) -> Result<TextFile> {
-        let bytes = std::fs::read(path).with_context(|| format!("cannot read {}", path.display()))?;
+        let bytes =
+            std::fs::read(path).with_context(|| format!("cannot read {}", path.display()))?;
         let Ok(text) = String::from_utf8(bytes) else {
             bail!("{} is not UTF-8 text; edit it in an editor", path.display());
         };
@@ -48,7 +49,8 @@ impl TextFile {
     }
 
     pub fn save(&self, path: &Path) -> Result<()> {
-        std::fs::write(path, self.text()).with_context(|| format!("cannot write {}", path.display()))
+        std::fs::write(path, self.text())
+            .with_context(|| format!("cannot write {}", path.display()))
     }
 
     pub fn line(&self, i: usize) -> Option<&str> {
@@ -60,15 +62,24 @@ impl TextFile {
         let start = start.min(self.lines.len());
         let end = (start + len).min(self.lines.len());
         // The last line keeps "no final newline" if it is replaced at the end of the file.
-        let tail_eol = if end == self.lines.len() && end > start { self.lines[end - 1].1 } else { self.default_eol };
-        let mut repl: Vec<(String, &'static str)> = new.iter().map(|t| (t.clone(), self.default_eol)).collect();
+        let tail_eol = if end == self.lines.len() && end > start {
+            self.lines[end - 1].1
+        } else {
+            self.default_eol
+        };
+        let mut repl: Vec<(String, &'static str)> =
+            new.iter().map(|t| (t.clone(), self.default_eol)).collect();
         if let Some(last) = repl.last_mut() {
             if end == self.lines.len() {
                 last.1 = tail_eol;
             }
         }
         // Inserting after a final line without newline: give that line one.
-        if start == self.lines.len() && start > 0 && !repl.is_empty() && self.lines[start - 1].1.is_empty() {
+        if start == self.lines.len()
+            && start > 0
+            && !repl.is_empty()
+            && self.lines[start - 1].1.is_empty()
+        {
             self.lines[start - 1].1 = self.default_eol;
             if let Some(last) = repl.last_mut() {
                 last.1 = "";

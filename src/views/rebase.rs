@@ -17,7 +17,12 @@ impl Workspace {
             .default_branch
             .clone()
             .filter(|d| Some(d) != head.as_ref())
-            .or_else(|| self.snap.upstream.clone().filter(|u| Some(u) != head.as_ref()));
+            .or_else(|| {
+                self.snap
+                    .upstream
+                    .clone()
+                    .filter(|u| Some(u) != head.as_ref())
+            });
         match onto {
             Some(o) => self.build_rebase_plan_onto(&o, cx),
             None => {
@@ -34,17 +39,27 @@ impl Workspace {
     }
 
     pub fn build_rebase_plan_onto(&mut self, onto: &str, cx: &mut Context<Self>) {
-        let Some(repo) = self.repo.clone() else { return };
-        let Some(onto_hash) = repo.rev_parse(onto) else { return };
+        let Some(repo) = self.repo.clone() else {
+            return;
+        };
+        let Some(onto_hash) = repo.rev_parse(onto) else {
+            return;
+        };
         let Some(base) = repo.merge_base(onto, "HEAD") else {
-            self.show_toast(format!("'{onto}' has no common history with HEAD"), true, cx);
+            self.show_toast(
+                format!("'{onto}' has no common history with HEAD"),
+                true,
+                cx,
+            );
             return;
         };
         self.build_rebase_plan_inner(onto.to_string(), onto_hash, base, cx);
     }
 
     pub fn build_rebase_plan_from(&mut self, hash: &str, cx: &mut Context<Self>) {
-        let Some(repo) = self.repo.clone() else { return };
+        let Some(repo) = self.repo.clone() else {
+            return;
+        };
         // Rebase starting at this commit: its parent is the base.
         let parent = format!("{hash}^");
         match repo.rev_parse(&parent) {
@@ -53,13 +68,26 @@ impl Workspace {
         }
     }
 
-    fn build_rebase_plan_from_base(&mut self, onto_hash: String, base: String, cx: &mut Context<Self>) {
+    fn build_rebase_plan_from_base(
+        &mut self,
+        onto_hash: String,
+        base: String,
+        cx: &mut Context<Self>,
+    ) {
         let label = onto_hash[..onto_hash.len().min(7)].to_string();
         self.build_rebase_plan_inner(label, onto_hash, base, cx);
     }
 
-    fn build_rebase_plan_inner(&mut self, onto: String, onto_hash: String, base: String, cx: &mut Context<Self>) {
-        let Some(repo) = self.repo.clone() else { return };
+    fn build_rebase_plan_inner(
+        &mut self,
+        onto: String,
+        onto_hash: String,
+        base: String,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(repo) = self.repo.clone() else {
+            return;
+        };
         let commits = match repo.commits_between(&base, "HEAD") {
             Ok(c) => c,
             Err(e) => {
@@ -76,14 +104,29 @@ impl Workspace {
                     t.set_text(subject, cx);
                     t
                 });
-                RebaseRow { action: RebaseAction::Pick, commit: c, message }
+                RebaseRow {
+                    action: RebaseAction::Pick,
+                    commit: c,
+                    message,
+                }
             })
             .collect();
-        self.rebase = Some(RebasePlan { onto, onto_hash, base, rows, selected: 0 });
+        self.rebase = Some(RebasePlan {
+            onto,
+            onto_hash,
+            base,
+            rows,
+            selected: 0,
+        });
         cx.notify();
     }
 
-    fn rebase_set_selected_action(&mut self, a: RebaseAction, window: &mut Window, cx: &mut Context<Self>) {
+    fn rebase_set_selected_action(
+        &mut self,
+        a: RebaseAction,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if let Some(plan) = &self.rebase {
             let i = plan.selected;
             self.dispatch(Act::SetRebaseAction(i, a), window, cx);
@@ -105,16 +148,30 @@ impl Workspace {
 
     fn start_rebase(&mut self, cx: &mut Context<Self>) {
         let Some(plan) = &self.rebase else { return };
-        let Some(repo) = self.repo.clone() else { return };
+        let Some(repo) = self.repo.clone() else {
+            return;
+        };
         if plan.rows.is_empty() {
             return;
         }
-        if matches!(plan.rows[0].action, RebaseAction::Squash | RebaseAction::Fixup) {
+        if matches!(
+            plan.rows[0].action,
+            RebaseAction::Squash | RebaseAction::Fixup
+        ) {
             self.show_toast("The first commit cannot be squashed or fixed up: there is no commit above it to join.", true, cx);
             return;
         }
-        if !self.snap.status.iter().all(|f| f.status == crate::git::FileStatus::Untracked) {
-            self.show_toast("You have local changes. Commit, stash or shelve them before rebasing.", true, cx);
+        if !self
+            .snap
+            .status
+            .iter()
+            .all(|f| f.status == crate::git::FileStatus::Untracked)
+        {
+            self.show_toast(
+                "You have local changes. Commit, stash or shelve them before rebasing.",
+                true,
+                cx,
+            );
             return;
         }
         let msg_dir = repo.git_dir.join("gitone").join("msg");
@@ -133,11 +190,18 @@ impl Workspace {
                     let subject = row.message.read(cx).text();
                     let full = repo.commit_message(h).unwrap_or_default();
                     let body: String = full.splitn(2, '\n').nth(1).unwrap_or_default().to_string();
-                    let msg = if body.trim().is_empty() { subject } else { format!("{subject}\n{body}") };
+                    let msg = if body.trim().is_empty() {
+                        subject
+                    } else {
+                        format!("{subject}\n{body}")
+                    };
                     let file = msg_dir.join(format!("{i}.txt"));
                     let _ = std::fs::write(&file, msg);
                     todo.push_str(&format!("pick {h}\n"));
-                    todo.push_str(&format!("exec git commit --amend --allow-empty --only -F {}\n", sh_quote_path(&file)));
+                    todo.push_str(&format!(
+                        "exec git commit --amend --allow-empty --only -F {}\n",
+                        sh_quote_path(&file)
+                    ));
                 }
             }
         }
@@ -170,14 +234,15 @@ impl Workspace {
                 .text_color(theme::text_muted())
                 .child("Nothing to rebase.")
                 .child(
-                    ui::button("pick-base", "Choose a branch to rebase onto…", Btn::Default).on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|this, ev: &MouseDownEvent, _, cx| {
-                            cx.stop_propagation();
-                            let items = this.rebase_onto_items();
-                            this.open_menu(ev.position, items, cx);
-                        }),
-                    ),
+                    ui::button("pick-base", "Choose a branch to rebase onto…", Btn::Default)
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|this, ev: &MouseDownEvent, _, cx| {
+                                cx.stop_propagation();
+                                let items = this.rebase_onto_items();
+                                this.open_menu(ev.position, items, cx);
+                            }),
+                        ),
                 )
                 .into_any_element();
         };
@@ -188,7 +253,11 @@ impl Workspace {
         let onto_label = plan.onto.clone();
 
         let action_btn = |id: &'static str, a: RebaseAction, cx: &mut Context<Self>| {
-            let active = plan.rows.get(selected).map(|r| r.action == a).unwrap_or(false);
+            let active = plan
+                .rows
+                .get(selected)
+                .map(|r| r.action == a)
+                .unwrap_or(false);
             let label = match a {
                 RebaseAction::Pick => "Pick",
                 RebaseAction::Reword => "Reword",
@@ -200,7 +269,9 @@ impl Workspace {
             ui::button(id, label, Btn::Default)
                 .text_color(a.color())
                 .when(active, |b| b.bg(theme::active_tab()))
-                .on_click(cx.listener(move |this, _, w, cx| this.rebase_set_selected_action(a, w, cx)))
+                .on_click(
+                    cx.listener(move |this, _, w, cx| this.rebase_set_selected_action(a, w, cx)),
+                )
         };
 
         let header = div()
@@ -211,7 +282,12 @@ impl Workspace {
             .px(px(16.))
             .border_b_1()
             .border_color(theme::border())
-            .child(div().text_size(px(16.)).font_weight(gpui::FontWeight::SEMIBOLD).child("Interactive Rebase"))
+            .child(
+                div()
+                    .text_size(px(16.))
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .child("Interactive Rebase"),
+            )
             .child(
                 div()
                     .flex()
@@ -219,7 +295,12 @@ impl Workspace {
                     .gap(px(5.))
                     .text_color(theme::text_muted())
                     .child(format!("{n} commit{} of", if n == 1 { "" } else { "s" }))
-                    .child(div().text_color(theme::green()).font_weight(gpui::FontWeight::SEMIBOLD).child(current.clone()))
+                    .child(
+                        div()
+                            .text_color(theme::green())
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .child(current.clone()),
+                    )
                     .child("onto")
                     .child(
                         div()
@@ -235,13 +316,25 @@ impl Workspace {
                             .font_weight(gpui::FontWeight::SEMIBOLD)
                             .child(onto_label)
                             .child(ui::icon("icons/chevron-down.svg", 9., theme::blue()))
-                            .on_mouse_down(MouseButton::Left, cx.listener(|this, ev: &MouseDownEvent, _, cx| {
-                                cx.stop_propagation();
-                                let items = this.rebase_onto_items();
-                                this.open_menu(point(ev.position.x - px(10.), ev.position.y + px(12.)), items, cx);
-                            })),
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|this, ev: &MouseDownEvent, _, cx| {
+                                    cx.stop_propagation();
+                                    let items = this.rebase_onto_items();
+                                    this.open_menu(
+                                        point(ev.position.x - px(10.), ev.position.y + px(12.)),
+                                        items,
+                                        cx,
+                                    );
+                                }),
+                            ),
                     )
-                    .child(div().font_family(theme::MONO_FONT).text_size(px(12.5)).child(short_onto)),
+                    .child(
+                        div()
+                            .font_family(theme::MONO_FONT)
+                            .text_size(px(12.5))
+                            .child(short_onto),
+                    ),
             );
 
         let toolbar = div()
@@ -259,17 +352,27 @@ impl Workspace {
             .child(action_btn("ra-fixup", RebaseAction::Fixup, cx))
             .child(action_btn("ra-drop", RebaseAction::Drop, cx))
             .child(div().w(px(1.)).h(px(20.)).mx(px(4.)).bg(theme::border()))
-            .child(ui::button("ra-up", "↑ Move Up", Btn::Default).on_click(cx.listener(|this, _, _, cx| this.rebase_move(-1, cx))))
-            .child(ui::button("ra-down", "↓ Move Down", Btn::Default).on_click(cx.listener(|this, _, _, cx| this.rebase_move(1, cx))))
+            .child(
+                ui::button("ra-up", "↑ Move Up", Btn::Default)
+                    .on_click(cx.listener(|this, _, _, cx| this.rebase_move(-1, cx))),
+            )
+            .child(
+                ui::button("ra-down", "↓ Move Down", Btn::Default)
+                    .on_click(cx.listener(|this, _, _, cx| this.rebase_move(1, cx))),
+            )
             .child(div().flex_1())
-            .child(ui::button("ra-reset", "Reset", Btn::Default).text_color(theme::text_muted()).on_click(cx.listener(|this, _, _, cx| {
-                if let Some(plan) = &mut this.rebase {
-                    let onto = plan.onto.clone();
-                    let oh = plan.onto_hash.clone();
-                    let base = plan.base.clone();
-                    this.build_rebase_plan_inner(onto, oh, base, cx);
-                }
-            })));
+            .child(
+                ui::button("ra-reset", "Reset", Btn::Default)
+                    .text_color(theme::text_muted())
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        if let Some(plan) = &mut this.rebase {
+                            let onto = plan.onto.clone();
+                            let oh = plan.onto_hash.clone();
+                            let base = plan.base.clone();
+                            this.build_rebase_plan_inner(onto, oh, base, cx);
+                        }
+                    })),
+            );
 
         let col_header = div()
             .flex()
@@ -287,25 +390,37 @@ impl Workspace {
             .child(div().flex_1().child("MESSAGE"))
             .child(div().w(px(110.)).child("AUTHOR"));
 
-        let mut table = div().id("rebase-rows").flex().flex_col().overflow_y_scroll();
+        let mut table = div()
+            .id("rebase-rows")
+            .flex()
+            .flex_col()
+            .overflow_y_scroll();
         for (i, row) in plan.rows.iter().enumerate() {
             let a = row.action;
             let is_sel = i == selected;
             let joined = matches!(a, RebaseAction::Squash | RebaseAction::Fixup);
             let message: AnyElement = if a == RebaseAction::Reword {
-                div().flex_1().pr(px(10.)).child(row.message.clone()).into_any_element()
+                div()
+                    .flex_1()
+                    .pr(px(10.))
+                    .child(row.message.clone())
+                    .into_any_element()
             } else {
                 div()
                     .flex()
                     .flex_1()
                     .gap(px(8.))
                     .items_center()
-                    .when(joined, |d| d.child(div().text_color(theme::purple()).child("↳")))
+                    .when(joined, |d| {
+                        d.child(div().text_color(theme::purple()).child("↳"))
+                    })
                     .child(
                         div()
                             .whitespace_nowrap()
                             .overflow_hidden()
-                            .when(a == RebaseAction::Drop, |d| d.line_through().text_color(theme::text_faint()))
+                            .when(a == RebaseAction::Drop, |d| {
+                                d.line_through().text_color(theme::text_faint())
+                            })
                             .child(row.commit.subject.clone()),
                     )
                     .into_any_element()
@@ -322,7 +437,12 @@ impl Workspace {
                     .cursor_pointer()
                     .when(is_sel, |d| d.bg(theme::selected()))
                     .when(!is_sel, |d| d.hover(|s| s.bg(theme::hover())))
-                    .child(div().w(px(26.)).text_color(theme::text_muted()).child((i + 1).to_string()))
+                    .child(
+                        div()
+                            .w(px(26.))
+                            .text_color(theme::text_muted())
+                            .child((i + 1).to_string()),
+                    )
                     .child(
                         div().w(px(130.)).child(
                             div()
@@ -340,22 +460,49 @@ impl Workspace {
                                 .text_color(a.color())
                                 .child(a.name())
                                 .child(ui::icon("icons/chevron-down.svg", 10., theme::text()))
-                                .on_mouse_down(MouseButton::Left, cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
-                                    cx.stop_propagation();
-                                    if let Some(plan) = &mut this.rebase {
-                                        plan.selected = i;
-                                    }
-                                    let items = RebaseAction::ALL
-                                        .iter()
-                                        .map(|act| MenuItem::new(act.name(), Act::SetRebaseAction(i, *act)).checked(*act == a))
-                                        .collect();
-                                    this.open_menu(point(ev.position.x - px(40.), ev.position.y + px(12.)), items, cx);
-                                })),
+                                .on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                                        cx.stop_propagation();
+                                        if let Some(plan) = &mut this.rebase {
+                                            plan.selected = i;
+                                        }
+                                        let items = RebaseAction::ALL
+                                            .iter()
+                                            .map(|act| {
+                                                MenuItem::new(
+                                                    act.name(),
+                                                    Act::SetRebaseAction(i, *act),
+                                                )
+                                                .checked(*act == a)
+                                            })
+                                            .collect();
+                                        this.open_menu(
+                                            point(ev.position.x - px(40.), ev.position.y + px(12.)),
+                                            items,
+                                            cx,
+                                        );
+                                    }),
+                                ),
                         ),
                     )
-                    .child(div().w(px(100.)).font_family(theme::MONO_FONT).text_size(px(12.5)).text_color(theme::text_muted()).child(row.commit.short().to_string()))
+                    .child(
+                        div()
+                            .w(px(100.))
+                            .font_family(theme::MONO_FONT)
+                            .text_size(px(12.5))
+                            .text_color(theme::text_muted())
+                            .child(row.commit.short().to_string()),
+                    )
                     .child(message)
-                    .child(div().w(px(110.)).text_color(theme::text_muted()).whitespace_nowrap().overflow_hidden().child(row.commit.author.clone()))
+                    .child(
+                        div()
+                            .w(px(110.))
+                            .text_color(theme::text_muted())
+                            .whitespace_nowrap()
+                            .overflow_hidden()
+                            .child(row.commit.author.clone()),
+                    )
                     .on_click(cx.listener(move |this, _, _, cx| {
                         if let Some(plan) = &mut this.rebase {
                             plan.selected = i;
@@ -365,7 +512,15 @@ impl Workspace {
             );
         }
         if plan.rows.is_empty() {
-            table = table.child(div().p(px(16.)).text_color(theme::text_muted()).child(format!("{current} has no commits that are not already in {}.", plan.onto)));
+            table = table.child(
+                div()
+                    .p(px(16.))
+                    .text_color(theme::text_muted())
+                    .child(format!(
+                        "{current} has no commits that are not already in {}.",
+                        plan.onto
+                    )),
+            );
         }
 
         let help = div()
@@ -393,24 +548,41 @@ impl Workspace {
         }
         let mut cards: Vec<Card> = Vec::new();
         for row in &plan.rows {
-            let subject = if row.action == RebaseAction::Reword { row.message.read(cx).text() } else { row.commit.subject.clone() };
+            let subject = if row.action == RebaseAction::Reword {
+                row.message.read(cx).text()
+            } else {
+                row.commit.subject.clone()
+            };
             match row.action {
                 RebaseAction::Drop => {}
                 RebaseAction::Squash => {
                     if let Some(c) = cards.last_mut() {
                         c.notes.push(format!("+ squashed: {subject}"));
                     } else {
-                        cards.push(Card { title: subject, notes: vec![], edit: false });
+                        cards.push(Card {
+                            title: subject,
+                            notes: vec![],
+                            edit: false,
+                        });
                     }
                 }
                 RebaseAction::Fixup => {
                     if let Some(c) = cards.last_mut() {
-                        c.notes.push(format!("+ fixup (message dropped): {subject}"));
+                        c.notes
+                            .push(format!("+ fixup (message dropped): {subject}"));
                     } else {
-                        cards.push(Card { title: subject, notes: vec![], edit: false });
+                        cards.push(Card {
+                            title: subject,
+                            notes: vec![],
+                            edit: false,
+                        });
                     }
                 }
-                _ => cards.push(Card { title: subject, notes: vec![], edit: row.action == RebaseAction::Edit }),
+                _ => cards.push(Card {
+                    title: subject,
+                    notes: vec![],
+                    edit: row.action == RebaseAction::Edit,
+                }),
             }
         }
         let base_subject = self
@@ -428,7 +600,11 @@ impl Workspace {
             .border_l_1()
             .border_color(theme::border())
             .p(px(16.))
-            .child(ui::section_label(format!("RESULT · {} → {} COMMITS", n, cards.len())))
+            .child(ui::section_label(format!(
+                "RESULT · {} → {} COMMITS",
+                n,
+                cards.len()
+            )))
             .child(
                 div()
                     .id("rebase-result")
@@ -451,11 +627,32 @@ impl Workspace {
                                     .flex()
                                     .items_center()
                                     .gap(px(10.))
-                                    .child(div().size(px(8.)).flex_none().rounded_full().bg(if c.edit { theme::yellow() } else { theme::green() }))
-                                    .child(div().overflow_hidden().whitespace_nowrap().child(c.title))
-                                    .when(c.edit, |d| d.child(div().text_size(px(11.)).text_color(theme::yellow()).child("stops for edit"))),
+                                    .child(div().size(px(8.)).flex_none().rounded_full().bg(
+                                        if c.edit {
+                                            theme::yellow()
+                                        } else {
+                                            theme::green()
+                                        },
+                                    ))
+                                    .child(
+                                        div().overflow_hidden().whitespace_nowrap().child(c.title),
+                                    )
+                                    .when(c.edit, |d| {
+                                        d.child(
+                                            div()
+                                                .text_size(px(11.))
+                                                .text_color(theme::yellow())
+                                                .child("stops for edit"),
+                                        )
+                                    }),
                             )
-                            .children(c.notes.into_iter().map(|nt| div().pl(px(18.)).text_size(px(12.)).text_color(theme::text_muted()).child(nt)))
+                            .children(c.notes.into_iter().map(|nt| {
+                                div()
+                                    .pl(px(18.))
+                                    .text_size(px(12.))
+                                    .text_color(theme::text_muted())
+                                    .child(nt)
+                            }))
                     })),
             )
             .child(
@@ -463,7 +660,12 @@ impl Workspace {
                     .mt(px(14.))
                     .text_color(theme::text_muted())
                     .line_height(px(20.))
-                    .child(format!("Base: {} {} · {}", plan.onto, &plan.onto_hash[..plan.onto_hash.len().min(7)], base_subject)),
+                    .child(format!(
+                        "Base: {} {} · {}",
+                        plan.onto,
+                        &plan.onto_hash[..plan.onto_hash.len().min(7)],
+                        base_subject
+                    )),
             )
             .child(div().flex_1())
             .child(
@@ -471,11 +673,21 @@ impl Workspace {
                     .flex()
                     .justify_end()
                     .gap(px(8.))
-                    .child(ui::button("rb-cancel", "Cancel", Btn::Default).on_click(cx.listener(|this, _, w, cx| {
-                        this.rebase = None;
-                        this.switch_tab(crate::app::Tab::Log, w, cx);
-                    })))
-                    .child(ui::disabled(ui::button("rb-start", "Start Rebasing", Btn::Primary), n == 0).on_click(cx.listener(|this, _, _, cx| this.start_rebase(cx)))),
+                    .child(
+                        ui::button("rb-cancel", "Cancel", Btn::Default).on_click(cx.listener(
+                            |this, _, w, cx| {
+                                this.rebase = None;
+                                this.switch_tab(crate::app::Tab::Log, w, cx);
+                            },
+                        )),
+                    )
+                    .child(
+                        ui::disabled(
+                            ui::button("rb-start", "Start Rebasing", Btn::Primary),
+                            n == 0,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| this.start_rebase(cx))),
+                    ),
             );
 
         let _ = window;
@@ -496,10 +708,16 @@ impl Workspace {
             if Some(&b.name) == head.as_ref() {
                 continue;
             }
-            items.push(MenuItem::new(b.name.clone(), Act::SetRebaseOnto(b.name.clone())));
+            items.push(MenuItem::new(
+                b.name.clone(),
+                Act::SetRebaseOnto(b.name.clone()),
+            ));
         }
         for b in self.snap.branches.remote.iter().take(30) {
-            items.push(MenuItem::new(b.name.clone(), Act::SetRebaseOnto(b.name.clone())));
+            items.push(MenuItem::new(
+                b.name.clone(),
+                Act::SetRebaseOnto(b.name.clone()),
+            ));
         }
         items
     }

@@ -17,7 +17,11 @@ pub enum TreeRow {
         /// A group made from a task key rather than a real path segment.
         task: bool,
     },
-    Leaf { item: usize, label: String, depth: usize },
+    Leaf {
+        item: usize,
+        label: String,
+        depth: usize,
+    },
 }
 
 pub struct Options<'a> {
@@ -86,7 +90,11 @@ impl Node {
         match segs {
             [] => {}
             [leaf] => self.leaves.push((leaf.to_string(), item)),
-            [dir, rest @ ..] => self.dirs.entry(dir.to_string()).or_default().insert(rest, item),
+            [dir, rest @ ..] => self
+                .dirs
+                .entry(dir.to_string())
+                .or_default()
+                .insert(rest, item),
         }
     }
 
@@ -111,7 +119,12 @@ pub fn build(names: &[(usize, &str)], opts: &Options) -> Vec<TreeRow> {
 }
 
 fn is_open(key: &str, depth: usize, opts: &Options) -> bool {
-    opts.expand_all || opts.overrides.get(key).copied().unwrap_or_else(|| (opts.default_open)(depth))
+    opts.expand_all
+        || opts
+            .overrides
+            .get(key)
+            .copied()
+            .unwrap_or_else(|| (opts.default_open)(depth))
 }
 
 fn emit(node: &Node, path: &str, depth: usize, opts: &Options, rows: &mut Vec<TreeRow>) {
@@ -132,7 +145,14 @@ fn emit(node: &Node, path: &str, depth: usize, opts: &Options, rows: &mut Vec<Tr
         let mut items = Vec::new();
         cur.items(&mut items);
         let open = is_open(&key, depth, opts);
-        rows.push(TreeRow::Folder { key: key.clone(), label, depth, items, open, task: false });
+        rows.push(TreeRow::Folder {
+            key: key.clone(),
+            label,
+            depth,
+            items,
+            open,
+            task: false,
+        });
         if open {
             emit(cur, &key, depth + 1, opts, rows);
         }
@@ -153,17 +173,32 @@ fn emit(node: &Node, path: &str, depth: usize, opts: &Options, rows: &mut Vec<Tr
             let key = format!("{path}/#{k}");
             let open = is_open(&key, depth, opts);
             let label = task_key(&members[0].0).unwrap_or(k).to_string();
-            rows.push(TreeRow::Folder { key, label, depth, items: members.iter().map(|l| l.1).collect(), open, task: true });
+            rows.push(TreeRow::Folder {
+                key,
+                label,
+                depth,
+                items: members.iter().map(|l| l.1).collect(),
+                open,
+                task: true,
+            });
             if open {
                 for l in members {
-                    rows.push(TreeRow::Leaf { item: l.1, label: l.0.clone(), depth: depth + 1 });
+                    rows.push(TreeRow::Leaf {
+                        item: l.1,
+                        label: l.0.clone(),
+                        depth: depth + 1,
+                    });
                 }
             }
         }
         leaves.retain(|l| !grouped.contains(&l.1));
     }
     for l in leaves {
-        rows.push(TreeRow::Leaf { item: l.1, label: l.0.clone(), depth });
+        rows.push(TreeRow::Leaf {
+            item: l.1,
+            label: l.0.clone(),
+            depth,
+        });
     }
 }
 
@@ -194,22 +229,54 @@ mod tests {
             (4, "fix/login-timeout"),
         ];
         let toggled = HashMap::new();
-        let opts = Options { scope: "l", compress: false, task_groups: true, overrides: &toggled, default_open: &|_| true, expand_all: false };
+        let opts = Options {
+            scope: "l",
+            compress: false,
+            task_groups: true,
+            overrides: &toggled,
+            default_open: &|_| true,
+            expand_all: false,
+        };
         let rows = build(&names, &opts);
         let labels: Vec<String> = rows
             .iter()
             .map(|r| match r {
-                TreeRow::Folder { label, depth, items, .. } => format!("{}[{label} {}]", " ".repeat(*depth), items.len()),
+                TreeRow::Folder {
+                    label,
+                    depth,
+                    items,
+                    ..
+                } => format!("{}[{label} {}]", " ".repeat(*depth), items.len()),
                 TreeRow::Leaf { label, depth, .. } => format!("{}{label}", " ".repeat(*depth)),
             })
             .collect();
         assert_eq!(
             labels,
-            vec!["[feature 3]", " [PROJ-1 2]", "  PROJ-1-login", "  PROJ-1-tests", " auth", "[fix 1]", " login-timeout", "main"]
+            vec![
+                "[feature 3]",
+                " [PROJ-1 2]",
+                "  PROJ-1-login",
+                "  PROJ-1-tests",
+                " auth",
+                "[fix 1]",
+                " login-timeout",
+                "main"
+            ]
         );
 
-        let files = [(0, "src/main/java/A.java"), (1, "src/main/java/B.java"), (2, "README.md")];
-        let opts = Options { scope: "c", compress: true, task_groups: false, overrides: &toggled, default_open: &|_| true, expand_all: false };
+        let files = [
+            (0, "src/main/java/A.java"),
+            (1, "src/main/java/B.java"),
+            (2, "README.md"),
+        ];
+        let opts = Options {
+            scope: "c",
+            compress: true,
+            task_groups: false,
+            overrides: &toggled,
+            default_open: &|_| true,
+            expand_all: false,
+        };
         let rows = build(&files, &opts);
         assert!(matches!(&rows[0], TreeRow::Folder { label, .. } if label == "src/main/java"));
         assert_eq!(rows.len(), 4);

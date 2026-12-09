@@ -6,9 +6,10 @@ use std::ops::Range;
 use std::rc::Rc;
 
 use gpui::{
-    actions, anchored, deferred, div, prelude::*, px, uniform_list, AnyElement, App, ClickEvent, Context,
-    Entity, EventEmitter, FocusHandle, Focusable, KeyBinding, MouseButton, MouseDownEvent, Pixels, Point,
-    ScrollStrategy, SharedString, StyledText, Subscription, UniformListScrollHandle, Window,
+    actions, anchored, deferred, div, prelude::*, px, uniform_list, AnyElement, App, ClickEvent,
+    Context, Entity, EventEmitter, FocusHandle, Focusable, KeyBinding, MouseButton, MouseDownEvent,
+    Pixels, Point, ScrollStrategy, SharedString, StyledText, Subscription, UniformListScrollHandle,
+    Window,
 };
 
 use crate::diff::{self, FileDiff, LineKind};
@@ -41,7 +42,11 @@ pub enum DiffSource {
     /// A file in a commit against its first parent.
     Commit { rev: String, path: String },
     /// Between two revisions (or a revision and the working tree when `to` is None).
-    Revs { from: String, to: Option<String>, path: String },
+    Revs {
+        from: String,
+        to: Option<String>,
+        path: String,
+    },
 }
 
 impl DiffSource {
@@ -54,21 +59,45 @@ impl DiffSource {
 
     fn same(&self, other: &DiffSource) -> bool {
         match (self, other) {
-            (DiffSource::Working(a), DiffSource::Working(b)) => a.path == b.path && a.status == b.status,
-            (DiffSource::Commit { rev: a, path: p }, DiffSource::Commit { rev: b, path: q }) => a == b && p == q,
-            (DiffSource::Revs { from: a, to: t, path: p }, DiffSource::Revs { from: b, to: u, path: q }) => {
-                a == b && t == u && p == q
+            (DiffSource::Working(a), DiffSource::Working(b)) => {
+                a.path == b.path && a.status == b.status
             }
+            (DiffSource::Commit { rev: a, path: p }, DiffSource::Commit { rev: b, path: q }) => {
+                a == b && p == q
+            }
+            (
+                DiffSource::Revs {
+                    from: a,
+                    to: t,
+                    path: p,
+                },
+                DiffSource::Revs {
+                    from: b,
+                    to: u,
+                    path: q,
+                },
+            ) => a == b && t == u && p == q,
             _ => false,
         }
     }
 
     fn titles(&self) -> (String, String) {
         match self {
-            DiffSource::Working(f) if f.status == FileStatus::Untracked => ("(not in HEAD)".into(), "Working tree".into()),
+            DiffSource::Working(f) if f.status == FileStatus::Untracked => {
+                ("(not in HEAD)".into(), "Working tree".into())
+            }
+            DiffSource::Working(f) if f.status == FileStatus::Moved => (
+                format!("HEAD · {}", f.old_path.as_deref().unwrap_or("")),
+                "Working tree".into(),
+            ),
             DiffSource::Working(_) => ("HEAD · committed".into(), "Working tree".into()),
             DiffSource::Commit { rev, .. } => ("Parent".into(), short(rev)),
-            DiffSource::Revs { from, to, .. } => (short(from), to.as_deref().map(short).unwrap_or_else(|| "Working tree".into())),
+            DiffSource::Revs { from, to, .. } => (
+                short(from),
+                to.as_deref()
+                    .map(short)
+                    .unwrap_or_else(|| "Working tree".into()),
+            ),
         }
     }
 
@@ -83,7 +112,7 @@ impl DiffSource {
 
     /// The left side is HEAD, so restoring it is a rollback.
     fn can_rollback(&self) -> bool {
-        matches!(self, DiffSource::Working(f) if !matches!(f.status, FileStatus::Untracked | FileStatus::Deleted))
+        matches!(self, DiffSource::Working(f) if !matches!(f.status, FileStatus::Untracked | FileStatus::Deleted | FileStatus::Moved))
     }
 }
 
@@ -150,7 +179,12 @@ fn prepare(diff: FileDiff, path: &str) -> Prepared {
     };
     let max_no = old.len().max(new.len()).saturating_sub(1).max(1);
     let digits = max_no.to_string().len().max(2) as f32;
-    Prepared { old: run(old), new: run(new), gutter: 22. + digits * 8., diff }
+    Prepared {
+        old: run(old),
+        new: run(new),
+        gutter: 22. + digits * 8.,
+        diff,
+    }
 }
 
 #[derive(Clone)]
@@ -213,21 +247,24 @@ impl Focusable for DiffPane {
 impl DiffPane {
     pub fn new(embedded: bool, cx: &mut Context<Self>) -> Self {
         let search = cx.new(|cx| TextInput::new(cx, "Find in file", false).small());
-        let subs = vec![cx.subscribe(&search, |this: &mut Self, _, ev: &InputEvent, cx| match ev {
-            InputEvent::Changed => {
-                this.query = this.search.read(cx).text();
-                this.recompute_matches();
-                this.current = 0;
-                this.reveal_current();
-                cx.notify();
-            }
-            InputEvent::Submit => this.step(1, cx),
-            InputEvent::Cancel => {
-                this.search_open = false;
-                this.matches.clear();
-                cx.notify();
-            }
-        })];
+        let subs = vec![cx.subscribe(
+            &search,
+            |this: &mut Self, _, ev: &InputEvent, cx| match ev {
+                InputEvent::Changed => {
+                    this.query = this.search.read(cx).text();
+                    this.recompute_matches();
+                    this.current = 0;
+                    this.reveal_current();
+                    cx.notify();
+                }
+                InputEvent::Submit => this.step(1, cx),
+                InputEvent::Cancel => {
+                    this.search_open = false;
+                    this.matches.clear();
+                    cx.notify();
+                }
+            },
+        )];
         DiffPane {
             focus: cx.focus_handle(),
             repo: None,
@@ -295,8 +332,12 @@ impl DiffPane {
                 .spawn(async move {
                     let text = match &source {
                         DiffSource::Working(f) => repo.working_diff(f, ignore_ws),
-                        DiffSource::Commit { rev, path } => repo.commit_file_diff(rev, path, ignore_ws),
-                        DiffSource::Revs { from, to, path } => repo.diff_revs(from, to.as_deref(), path, ignore_ws),
+                        DiffSource::Commit { rev, path } => {
+                            repo.commit_file_diff(rev, path, ignore_ws)
+                        }
+                        DiffSource::Revs { from, to, path } => {
+                            repo.diff_revs(from, to.as_deref(), path, ignore_ws)
+                        }
                     };
                     text.map(|t| prepare(diff::parse(&t), source.path()))
                 })
@@ -343,7 +384,11 @@ impl DiffPane {
         let find_all = |text: &str, out: &mut Vec<Range<usize>>| {
             // Case-insensitive when lowercasing keeps byte offsets (ASCII and most text).
             let lower = text.to_lowercase();
-            let (hay, needle) = if lower.len() == text.len() { (lower.as_str(), ql.as_str()) } else { (text, q.as_str()) };
+            let (hay, needle) = if lower.len() == text.len() {
+                (lower.as_str(), ql.as_str())
+            } else {
+                (text, q.as_str())
+            };
             let mut start = 0;
             while let Some(p) = hay[start..].find(needle) {
                 out.push(start + p..start + p + needle.len());
@@ -356,7 +401,11 @@ impl DiffPane {
                 let text = row_text_unified(data, r);
                 ranges.clear();
                 find_all(&text, &mut ranges);
-                self.matches.extend(ranges.drain(..).map(|range| Match { row, side: 0, range }));
+                self.matches.extend(ranges.drain(..).map(|range| Match {
+                    row,
+                    side: 0,
+                    range,
+                }));
             }
         } else {
             for (row, r) in data.diff.split.iter().enumerate() {
@@ -369,7 +418,11 @@ impl DiffPane {
                         if let Some((text, _)) = lines.get(n) {
                             ranges.clear();
                             find_all(text, &mut ranges);
-                            self.matches.extend(ranges.drain(..).map(|range| Match { row, side, range }));
+                            self.matches.extend(ranges.drain(..).map(|range| Match {
+                                row,
+                                side,
+                                range,
+                            }));
                         }
                     }
                 }
@@ -428,33 +481,47 @@ impl DiffPane {
 
     fn start_edit(&mut self, line: usize, cx: &mut Context<Self>) {
         let Some(path) = self.file_path() else { return };
-        let Ok(file) = TextFile::load(&path) else { return };
-        let text = file.line(line.saturating_sub(1)).unwrap_or_default().to_string();
+        let Ok(file) = TextFile::load(&path) else {
+            return;
+        };
+        let text = file
+            .line(line.saturating_sub(1))
+            .unwrap_or_default()
+            .to_string();
         let input = cx.new(|cx| {
             let mut i = TextInput::new(cx, "", false).mono().inline();
             i.set_text(text, cx);
             i
         });
-        let sub = cx.subscribe(&input, move |this: &mut Self, input, ev: &InputEvent, cx| match ev {
-            InputEvent::Submit => {
-                let text = input.read(cx).text();
-                this.edit = None;
-                this.modify(|f| f.set_line(line - 1, &text), cx);
-            }
-            InputEvent::Cancel => {
-                this.edit = None;
-                cx.notify();
-            }
-            InputEvent::Changed => {}
+        let sub = cx.subscribe(
+            &input,
+            move |this: &mut Self, input, ev: &InputEvent, cx| match ev {
+                InputEvent::Submit => {
+                    let text = input.read(cx).text();
+                    this.edit = None;
+                    this.modify(|f| f.set_line(line - 1, &text), cx);
+                }
+                InputEvent::Cancel => {
+                    this.edit = None;
+                    cx.notify();
+                }
+                InputEvent::Changed => {}
+            },
+        );
+        self.edit = Some(EditState {
+            line,
+            input,
+            _sub: sub,
         });
-        self.edit = Some(EditState { line, input, _sub: sub });
         // Focus is applied on the next render, when the editor exists in the tree.
         cx.notify();
     }
 
     fn run(&mut self, act: PaneAct, cx: &mut Context<Self>) {
         self.menu = None;
-        let Some(data) = self.data.clone() else { return };
+        let Some(data) = self.data.clone() else {
+            return;
+        };
         match act {
             PaneAct::RevertBlock(b) => {
                 if let Some(block) = data.diff.blocks.get(b).cloned() {
@@ -482,7 +549,14 @@ impl DiffPane {
         !self.ignore_ws && self.source.as_ref().is_some_and(|s| s.can_rollback())
     }
 
-    fn open_menu(&mut self, pos: Point<Pixels>, new_no: Option<usize>, change: Option<(usize, usize)>, text: String, cx: &mut Context<Self>) {
+    fn open_menu(
+        &mut self,
+        pos: Point<Pixels>,
+        new_no: Option<usize>,
+        change: Option<(usize, usize)>,
+        text: String,
+        cx: &mut Context<Self>,
+    ) {
         let mut items: Vec<(String, PaneAct, bool)> = Vec::new();
         if let (Some((b, k)), true) = (change, self.rollback_enabled()) {
             items.push(("Rollback line".into(), PaneAct::RevertRow(b, k), false));
@@ -502,8 +576,16 @@ impl DiffPane {
     // ------------------------------------------------------------ rendering
 
     fn render_header(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
-        let path = self.source.as_ref().map(|s| s.path().to_string()).unwrap_or_default();
-        let (added, removed) = self.data.as_ref().map(|d| (d.diff.added, d.diff.removed)).unwrap_or((0, 0));
+        let path = self
+            .source
+            .as_ref()
+            .map(|s| s.path().to_string())
+            .unwrap_or_default();
+        let (added, removed) = self
+            .data
+            .as_ref()
+            .map(|d| (d.diff.added, d.diff.removed))
+            .unwrap_or((0, 0));
         let seg = |id: &'static str, label: &'static str, active: bool| {
             div()
                 .id(id)
@@ -513,7 +595,11 @@ impl DiffPane {
                 .items_center()
                 .rounded(px(5.))
                 .cursor_pointer()
-                .text_color(if active { theme::white() } else { theme::text() })
+                .text_color(if active {
+                    theme::white()
+                } else {
+                    theme::text()
+                })
                 .when(active, |d| d.bg(theme::active_tab()))
                 .child(label)
         };
@@ -537,10 +623,27 @@ impl DiffPane {
                     .items_center()
                     .font_family(theme::MONO_FONT)
                     .text_size(px(12.5))
-                    .child(div().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(path.clone()))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_ellipsis()
+                            .child(path.clone()),
+                    )
                     .when(!path.is_empty(), |h| {
-                        h.child(div().flex_none().text_color(theme::green()).child(format!("+{added}")))
-                            .child(div().flex_none().text_color(theme::red()).child(format!("−{removed}")))
+                        h.child(
+                            div()
+                                .flex_none()
+                                .text_color(theme::green())
+                                .child(format!("+{added}")),
+                        )
+                        .child(
+                            div()
+                                .flex_none()
+                                .text_color(theme::red())
+                                .child(format!("−{removed}")),
+                        )
                     }),
             )
             .child(
@@ -551,16 +654,22 @@ impl DiffPane {
                     .rounded(px(6.))
                     .border_1()
                     .border_color(theme::border_strong())
-                    .child(seg("dp-split", "Side-by-side", !unified).on_click(cx.listener(|this, _, _, cx| {
-                        this.unified = false;
-                        this.recompute_matches();
-                        cx.notify();
-                    })))
-                    .child(seg("dp-unified", "Unified", unified).on_click(cx.listener(|this, _, _, cx| {
-                        this.unified = true;
-                        this.recompute_matches();
-                        cx.notify();
-                    }))),
+                    .child(
+                        seg("dp-split", "Side-by-side", !unified).on_click(cx.listener(
+                            |this, _, _, cx| {
+                                this.unified = false;
+                                this.recompute_matches();
+                                cx.notify();
+                            },
+                        )),
+                    )
+                    .child(seg("dp-unified", "Unified", unified).on_click(cx.listener(
+                        |this, _, _, cx| {
+                            this.unified = true;
+                            this.recompute_matches();
+                            cx.notify();
+                        },
+                    ))),
             )
             .child(
                 div()
@@ -573,10 +682,16 @@ impl DiffPane {
                     .px(px(10.))
                     .rounded(px(6.))
                     .border_1()
-                    .border_color(if ignore_ws { theme::accent() } else { theme::border_strong() })
+                    .border_color(if ignore_ws {
+                        theme::accent()
+                    } else {
+                        theme::border_strong()
+                    })
                     .cursor_pointer()
                     .hover(|s| s.bg(theme::hover()))
-                    .when(ignore_ws, |d| d.child(ui::icon("icons/check.svg", 11., theme::text())))
+                    .when(ignore_ws, |d| {
+                        d.child(ui::icon("icons/check.svg", 11., theme::text()))
+                    })
                     .child("Ignore whitespace")
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.ignore_ws = !this.ignore_ws;
@@ -622,16 +737,38 @@ impl DiffPane {
             .border_color(theme::border())
             .child(ui::icon("icons/search.svg", 13., theme::text_muted()))
             .child(div().w(px(320.)).child(self.search.clone()))
-            .child(div().min_w(px(80.)).text_size(px(12.)).text_color(if n == 0 { theme::red_light() } else { theme::text_muted() }).child(label))
-            .child(ui::icon_button("dp-prev", "icons/arrow-up.svg").tooltip(ui::tooltip("Previous (Shift+F3)")).on_click(cx.listener(|this, _, _, cx| this.step(-1, cx))))
-            .child(ui::icon_button("dp-next", "icons/arrow-down.svg").tooltip(ui::tooltip("Next (Enter, F3)")).on_click(cx.listener(|this, _, _, cx| this.step(1, cx))))
+            .child(
+                div()
+                    .min_w(px(80.))
+                    .text_size(px(12.))
+                    .text_color(if n == 0 {
+                        theme::red_light()
+                    } else {
+                        theme::text_muted()
+                    })
+                    .child(label),
+            )
+            .child(
+                ui::icon_button("dp-prev", "icons/arrow-up.svg")
+                    .tooltip(ui::tooltip("Previous (Shift+F3)"))
+                    .on_click(cx.listener(|this, _, _, cx| this.step(-1, cx))),
+            )
+            .child(
+                ui::icon_button("dp-next", "icons/arrow-down.svg")
+                    .tooltip(ui::tooltip("Next (Enter, F3)"))
+                    .on_click(cx.listener(|this, _, _, cx| this.step(1, cx))),
+            )
             .child(div().flex_1())
-            .child(ui::icon_button("dp-close-find", "icons/close.svg").on_click(cx.listener(|this, _, w, cx| {
-                this.search_open = false;
-                this.matches.clear();
-                window_focus(this, w);
-                cx.notify();
-            })))
+            .child(
+                ui::icon_button("dp-close-find", "icons/close.svg").on_click(cx.listener(
+                    |this, _, w, cx| {
+                        this.search_open = false;
+                        this.matches.clear();
+                        window_focus(this, w);
+                        cx.notify();
+                    },
+                )),
+            )
     }
 
     fn marks_for(&self, row: usize, side: u8) -> Vec<(Range<usize>, bool)> {
@@ -657,13 +794,34 @@ impl DiffPane {
             } else {
                 "Loading…".into()
             };
-            return div().flex().flex_1().items_center().justify_center().text_color(theme::text_muted()).child(msg).into_any_element();
+            return div()
+                .flex()
+                .flex_1()
+                .items_center()
+                .justify_center()
+                .text_color(theme::text_muted())
+                .child(msg)
+                .into_any_element();
         };
         if data.diff.binary {
-            return div().flex().flex_1().items_center().justify_center().text_color(theme::text_muted()).child("Binary file — no text diff to show").into_any_element();
+            return div()
+                .flex()
+                .flex_1()
+                .items_center()
+                .justify_center()
+                .text_color(theme::text_muted())
+                .child("Binary file — no text diff to show")
+                .into_any_element();
         }
         if data.diff.split.is_empty() {
-            return div().flex().flex_1().items_center().justify_center().text_color(theme::text_muted()).child("No changes").into_any_element();
+            return div()
+                .flex()
+                .flex_1()
+                .items_center()
+                .justify_center()
+                .text_color(theme::text_muted())
+                .child("No changes")
+                .into_any_element();
         }
         let (lt, rt) = self.source.as_ref().map(|s| s.titles()).unwrap_or_default();
         let gutter = data.gutter;
@@ -677,21 +835,36 @@ impl DiffPane {
             .text_size(px(11.5))
             .text_color(theme::text_muted());
         let header = if self.unified {
-            header.child(div().flex_1().pl(px(gutter * 2.)).child(format!("{lt} → {rt}")))
+            header.child(
+                div()
+                    .flex_1()
+                    .pl(px(gutter * 2.))
+                    .child(format!("{lt} → {rt}")),
+            )
         } else {
             header
                 .child(div().flex_1().pl(px(gutter)).child(lt))
                 .child(div().w(px(20.)))
                 .child(div().flex_1().pl(px(gutter)).child(rt))
         };
-        let n = if self.unified { data.diff.unified.len() } else { data.diff.split.len() };
+        let n = if self.unified {
+            data.diff.unified.len()
+        } else {
+            data.diff.split.len()
+        };
         let list = uniform_list(
             "diff-pane-rows",
             n,
             cx.processor(move |this, range: Range<usize>, window, cx| {
                 let data = data.clone();
                 range
-                    .map(|i| if this.unified { this.unified_row(&data, i, gutter, window, cx) } else { this.split_row(&data, i, gutter, window, cx) })
+                    .map(|i| {
+                        if this.unified {
+                            this.unified_row(&data, i, gutter, window, cx)
+                        } else {
+                            this.split_row(&data, i, gutter, window, cx)
+                        }
+                    })
                     .collect::<Vec<_>>()
             }),
         )
@@ -699,15 +872,33 @@ impl DiffPane {
         .flex_1()
         .font_family(theme::MONO_FONT)
         .text_size(px(12.5));
-        div().flex().flex_col().flex_1().min_h_0().child(header).child(list).into_any_element()
+        div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h_0()
+            .child(header)
+            .child(list)
+            .into_any_element()
     }
 
-    fn text_cell(&self, text: SharedString, spans: &Spans, marks: Vec<(Range<usize>, bool)>) -> StyledText {
+    fn text_cell(
+        &self,
+        text: SharedString,
+        spans: &Spans,
+        marks: Vec<(Range<usize>, bool)>,
+    ) -> StyledText {
         let hl = highlight::merge(text.len(), spans, &marks);
         StyledText::new(text).with_highlights(hl)
     }
 
-    fn editor_or_text(&mut self, new_no: Option<usize>, text: StyledText, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    fn editor_or_text(
+        &mut self,
+        new_no: Option<usize>,
+        text: StyledText,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         if let (Some(n), Some(edit)) = (new_no, &self.edit) {
             if edit.line == n {
                 let input = edit.input.clone();
@@ -715,10 +906,21 @@ impl DiffPane {
                 if !fh.contains_focused(window, cx) && !fh.is_focused(window) {
                     window.focus(&fh);
                 }
-                return div().flex_1().min_w_0().pr(px(6.)).child(input).into_any_element();
+                return div()
+                    .flex_1()
+                    .min_w_0()
+                    .pr(px(6.))
+                    .child(input)
+                    .into_any_element();
             }
         }
-        div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().child(text).into_any_element()
+        div()
+            .flex_1()
+            .min_w_0()
+            .overflow_hidden()
+            .whitespace_nowrap()
+            .child(text)
+            .into_any_element()
     }
 
     fn row_events(
@@ -730,9 +932,12 @@ impl DiffPane {
         cx: &mut Context<Self>,
     ) -> gpui::Stateful<gpui::Div> {
         let editable = self.source.as_ref().is_some_and(|s| s.on_disk());
-        el.on_mouse_down(MouseButton::Right, cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
-            this.open_menu(ev.position, new_no, change, raw.clone(), cx);
-        }))
+        el.on_mouse_down(
+            MouseButton::Right,
+            cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                this.open_menu(ev.position, new_no, change, raw.clone(), cx);
+            }),
+        )
         .when(editable && new_no.is_some(), |d| {
             d.on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| {
                 if ev.click_count() >= 2 {
@@ -744,7 +949,12 @@ impl DiffPane {
         })
     }
 
-    fn revert_button(&self, row: usize, change: Option<(usize, usize)>, cx: &mut Context<Self>) -> AnyElement {
+    fn revert_button(
+        &self,
+        row: usize,
+        change: Option<(usize, usize)>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         match change {
             Some((b, 0)) if self.rollback_enabled() => div()
                 .id(("revert", row))
@@ -764,7 +974,14 @@ impl DiffPane {
         }
     }
 
-    fn split_row(&mut self, data: &Prepared, i: usize, gutter: f32, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    fn split_row(
+        &mut self,
+        data: &Prepared,
+        i: usize,
+        gutter: f32,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let r = &data.diff.split[i];
         if r.left.kind == LineKind::Hunk {
             return div()
@@ -779,12 +996,26 @@ impl DiffPane {
                 .child(r.left.text.clone())
                 .into_any_element();
         }
-        let side = |this: &mut Self, s: &diff::Side, lines: &[Line], sidx: u8, window: &mut Window, cx: &mut Context<Self>| -> AnyElement {
+        let side = |this: &mut Self,
+                    s: &diff::Side,
+                    lines: &[Line],
+                    sidx: u8,
+                    window: &mut Window,
+                    cx: &mut Context<Self>|
+         -> AnyElement {
             let bg = line_bg(s.kind);
             let (text, spans) = s.no.and_then(|n| lines.get(n)).cloned().unwrap_or_default();
             let styled = this.text_cell(text, &spans, this.marks_for(i, sidx));
-            let content = if sidx == 1 { this.editor_or_text(s.no, styled, window, cx) } else {
-                div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().child(styled).into_any_element()
+            let content = if sidx == 1 {
+                this.editor_or_text(s.no, styled, window, cx)
+            } else {
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .child(styled)
+                    .into_any_element()
             };
             div()
                 .flex()
@@ -808,7 +1039,11 @@ impl DiffPane {
         };
         let left = side(self, &r.left, &data.old, 0, window, cx);
         let right = side(self, &r.right, &data.new, 1, window, cx);
-        let raw = if r.right.kind != LineKind::Filler { r.right.text.clone() } else { r.left.text.clone() };
+        let raw = if r.right.kind != LineKind::Filler {
+            r.right.text.clone()
+        } else {
+            r.left.text.clone()
+        };
         let el = div()
             .id(("drow", i))
             .w_full()
@@ -829,10 +1064,18 @@ impl DiffPane {
                     .child(self.revert_button(i, r.change, cx)),
             )
             .child(right);
-        self.row_events(el, r.right.no, r.change, raw, cx).into_any_element()
+        self.row_events(el, r.right.no, r.change, raw, cx)
+            .into_any_element()
     }
 
-    fn unified_row(&mut self, data: &Prepared, i: usize, gutter: f32, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    fn unified_row(
+        &mut self,
+        data: &Prepared,
+        i: usize,
+        gutter: f32,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let r = &data.diff.unified[i];
         let bg = line_bg(r.kind);
         let (sign, sign_color) = match r.kind {
@@ -848,7 +1091,11 @@ impl DiffPane {
         };
         let styled = self.text_cell(text, &spans, self.marks_for(i, 0));
         let content = if r.kind == LineKind::Hunk {
-            div().flex_1().text_color(theme::text_faint()).child(r.text.clone()).into_any_element()
+            div()
+                .flex_1()
+                .text_color(theme::text_faint())
+                .child(r.text.clone())
+                .into_any_element()
         } else {
             self.editor_or_text(r.new_no, styled, window, cx)
         };
@@ -871,10 +1118,24 @@ impl DiffPane {
             .when_some(bg, |d, c| d.bg(c))
             .child(num(r.old_no))
             .child(num(r.new_no))
-            .child(div().w(px(20.)).flex_none().flex().justify_center().child(self.revert_button(i, r.change, cx)))
-            .child(div().w(px(14.)).flex_none().text_color(sign_color).child(sign))
+            .child(
+                div()
+                    .w(px(20.))
+                    .flex_none()
+                    .flex()
+                    .justify_center()
+                    .child(self.revert_button(i, r.change, cx)),
+            )
+            .child(
+                div()
+                    .w(px(14.))
+                    .flex_none()
+                    .text_color(sign_color)
+                    .child(sign),
+            )
             .child(content);
-        self.row_events(el, r.new_no, r.change, r.text.clone(), cx).into_any_element()
+        self.row_events(el, r.new_no, r.change, r.text.clone(), cx)
+            .into_any_element()
     }
 
     fn render_menu(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -894,22 +1155,31 @@ impl DiffPane {
                 this.menu = None;
                 cx.notify();
             }))
-            .children(items.into_iter().enumerate().map(|(i, (label, act, danger))| {
-                div()
-                    .id(("dp-mi", i))
-                    .flex()
-                    .items_center()
-                    .mx(px(6.))
-                    .px(px(10.))
-                    .h(px(28.))
-                    .rounded(px(5.))
-                    .cursor_pointer()
-                    .hover(|s| s.bg(theme::selected()))
-                    .text_color(if danger { theme::red() } else { theme::text() })
-                    .child(label)
-                    .on_click(cx.listener(move |this, _, _, cx| this.run(act.clone(), cx)))
-            }));
-        Some(deferred(anchored().position(pos).snap_to_window().child(panel)).with_priority(3).into_any_element())
+            .children(
+                items
+                    .into_iter()
+                    .enumerate()
+                    .map(|(i, (label, act, danger))| {
+                        div()
+                            .id(("dp-mi", i))
+                            .flex()
+                            .items_center()
+                            .mx(px(6.))
+                            .px(px(10.))
+                            .h(px(28.))
+                            .rounded(px(5.))
+                            .cursor_pointer()
+                            .hover(|s| s.bg(theme::selected()))
+                            .text_color(if danger { theme::red() } else { theme::text() })
+                            .child(label)
+                            .on_click(cx.listener(move |this, _, _, cx| this.run(act.clone(), cx)))
+                    }),
+            );
+        Some(
+            deferred(anchored().position(pos).snap_to_window().child(panel))
+                .with_priority(3)
+                .into_any_element(),
+        )
     }
 }
 
@@ -953,10 +1223,14 @@ impl Render for DiffPane {
                 .bg(theme::error_bg())
                 .text_size(px(12.))
                 .child(div().flex_1().child(e))
-                .child(ui::button("dp-err-x", "Dismiss", Btn::Default).on_click(cx.listener(|this, _, _, cx| {
-                    this.error = None;
-                    cx.notify();
-                })))
+                .child(
+                    ui::button("dp-err-x", "Dismiss", Btn::Default).on_click(cx.listener(
+                        |this, _, _, cx| {
+                            this.error = None;
+                            cx.notify();
+                        },
+                    )),
+                )
         });
         div()
             .id("diff-pane")
@@ -973,12 +1247,15 @@ impl Render for DiffPane {
                 window_focus(this, w);
                 cx.notify();
             }))
-            .on_mouse_down(MouseButton::Left, cx.listener(|this, _, w, cx| {
-                if this.edit.is_none() && !this.search_open {
-                    window_focus(this, w);
-                }
-                let _ = cx;
-            }))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, w, cx| {
+                    if this.edit.is_none() && !this.search_open {
+                        window_focus(this, w);
+                    }
+                    let _ = cx;
+                }),
+            )
             .flex()
             .flex_col()
             .flex_1()

@@ -49,10 +49,17 @@ fn dict() -> &'static Dict {
             prev = w.clone();
             words.push(w);
         }
-        let common: Vec<&'static str> =
-            COMMIT_SRC.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')).collect();
+        let common: Vec<&'static str> = COMMIT_SRC
+            .lines()
+            .map(str::trim)
+            .filter(|l| !l.is_empty() && !l.starts_with('#'))
+            .collect();
         let common_set = common.iter().copied().collect();
-        Dict { words, common, common_set }
+        Dict {
+            words,
+            common,
+            common_set,
+        }
     })
 }
 
@@ -67,7 +74,12 @@ fn user_words() -> &'static Mutex<HashSet<String>> {
     static U: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
     U.get_or_init(|| {
         let text = std::fs::read_to_string(user_dict_path()).unwrap_or_default();
-        Mutex::new(text.lines().map(|l| l.trim().to_lowercase()).filter(|l| !l.is_empty()).collect())
+        Mutex::new(
+            text.lines()
+                .map(|l| l.trim().to_lowercase())
+                .filter(|l| !l.is_empty())
+                .collect(),
+        )
     })
 }
 
@@ -177,7 +189,9 @@ fn ident_parts(s: &str) -> Vec<String> {
 }
 
 fn starts_with_ci(s: &str, prefix: &str) -> bool {
-    s.len() >= prefix.len() && s.is_char_boundary(prefix.len()) && s[..prefix.len()].eq_ignore_ascii_case(prefix)
+    s.len() >= prefix.len()
+        && s.is_char_boundary(prefix.len())
+        && s[..prefix.len()].eq_ignore_ascii_case(prefix)
 }
 
 /// Gives a dictionary word the capitalisation of what was typed.
@@ -233,7 +247,11 @@ impl Completer {
             }
         }
         let history = hist.into_iter().map(|(_, w)| w).collect();
-        Completer { files, history, known }
+        Completer {
+            files,
+            history,
+            known,
+        }
     }
 
     /// Completions for the word `prefix`. `subject_start` is true at the start
@@ -251,7 +269,15 @@ impl Completer {
         if subject_start {
             for (t, desc) in COMMIT_TYPES {
                 if t.starts_with(&lower) {
-                    push(&mut out, Item { label: format!("{t}:"), insert: format!("{t}: "), kind: Kind::Type, detail: Some(desc.into()) });
+                    push(
+                        &mut out,
+                        Item {
+                            label: format!("{t}:"),
+                            insert: format!("{t}: "),
+                            kind: Kind::Type,
+                            detail: Some(desc.into()),
+                        },
+                    );
                 }
             }
         }
@@ -262,29 +288,78 @@ impl Completer {
             let mut later = Vec::new();
             for (name, path) in &self.files {
                 let stem = name.rsplit_once('.').map(|(s, _)| s).unwrap_or(name);
-                if !path_like && (starts_with_ci(name, prefix) || ident_parts(stem).iter().any(|p| p.starts_with(&lower))) {
+                if !path_like
+                    && (starts_with_ci(name, prefix)
+                        || ident_parts(stem).iter().any(|p| p.starts_with(&lower)))
+                {
                     if starts_with_ci(name, prefix) && stem != name.as_str() {
-                        push(&mut out, Item { label: stem.to_string(), insert: stem.to_string(), kind: Kind::File, detail: Some(path.clone()) });
+                        push(
+                            &mut out,
+                            Item {
+                                label: stem.to_string(),
+                                insert: stem.to_string(),
+                                kind: Kind::File,
+                                detail: Some(path.clone()),
+                            },
+                        );
                     }
-                    push(&mut out, Item { label: name.clone(), insert: name.clone(), kind: Kind::File, detail: Some(path.clone()) });
+                    push(
+                        &mut out,
+                        Item {
+                            label: name.clone(),
+                            insert: name.clone(),
+                            kind: Kind::File,
+                            detail: Some(path.clone()),
+                        },
+                    );
                 } else if starts_with_ci(path, prefix) {
-                    push(&mut out, Item { label: path.clone(), insert: path.clone(), kind: Kind::Path, detail: None });
+                    push(
+                        &mut out,
+                        Item {
+                            label: path.clone(),
+                            insert: path.clone(),
+                            kind: Kind::Path,
+                            detail: None,
+                        },
+                    );
                 } else if lower.len() >= 3 && path.to_lowercase().contains(&lower) {
                     later.push(path.clone());
                 }
             }
             for path in later {
-                push(&mut out, Item { label: path.clone(), insert: path, kind: Kind::Path, detail: None });
+                push(
+                    &mut out,
+                    Item {
+                        label: path.clone(),
+                        insert: path,
+                        kind: Kind::Path,
+                        detail: None,
+                    },
+                );
             }
 
-            let alpha = prefix.chars().all(|c| c.is_alphabetic() || c == '\'' || c == '-');
+            let alpha = prefix
+                .chars()
+                .all(|c| c.is_alphabetic() || c == '\'' || c == '-');
             for w in &self.history {
                 if out.len() >= max {
                     break;
                 }
                 if w.len() > prefix.len() && starts_with_ci(w, prefix) {
-                    let insert = if w.chars().any(|c| c.is_uppercase()) { w.clone() } else { match_case(w, prefix) };
-                    push(&mut out, Item { label: insert.clone(), insert, kind: Kind::History, detail: None });
+                    let insert = if w.chars().any(|c| c.is_uppercase()) {
+                        w.clone()
+                    } else {
+                        match_case(w, prefix)
+                    };
+                    push(
+                        &mut out,
+                        Item {
+                            label: insert.clone(),
+                            insert,
+                            kind: Kind::History,
+                            detail: None,
+                        },
+                    );
                 }
             }
             if alpha {
@@ -292,7 +367,15 @@ impl Completer {
                 for w in &d.common {
                     if w.len() > lower.len() && w.starts_with(&lower) {
                         let s = match_case(w, prefix);
-                        push(&mut out, Item { label: s.clone(), insert: s, kind: Kind::Common, detail: None });
+                        push(
+                            &mut out,
+                            Item {
+                                label: s.clone(),
+                                insert: s,
+                                kind: Kind::Common,
+                                detail: None,
+                            },
+                        );
                     }
                 }
                 if lower.chars().count() >= 3 {
@@ -310,7 +393,15 @@ impl Completer {
                             break;
                         }
                         let s = match_case(w, prefix);
-                        push(&mut out, Item { label: s.clone(), insert: s, kind: Kind::Word, detail: None });
+                        push(
+                            &mut out,
+                            Item {
+                                label: s.clone(),
+                                insert: s,
+                                kind: Kind::Word,
+                                detail: None,
+                            },
+                        );
                     }
                 }
             }
@@ -323,23 +414,54 @@ impl Completer {
         let mut out = Vec::new();
         if subject_start {
             for (t, desc) in COMMIT_TYPES {
-                out.push(Item { label: format!("{t}:"), insert: format!("{t}: "), kind: Kind::Type, detail: Some(desc.into()) });
+                out.push(Item {
+                    label: format!("{t}:"),
+                    insert: format!("{t}: "),
+                    kind: Kind::Type,
+                    detail: Some(desc.into()),
+                });
             }
         }
-        let files: Vec<&String> = if selected.is_empty() { self.files.iter().map(|f| &f.1).collect() } else { selected.iter().collect() };
+        let files: Vec<&String> = if selected.is_empty() {
+            self.files.iter().map(|f| &f.1).collect()
+        } else {
+            selected.iter().collect()
+        };
         if !files.is_empty() {
-            let list = files.iter().map(|p| format!("- {p}")).collect::<Vec<_>>().join("\n");
+            let list = files
+                .iter()
+                .map(|p| format!("- {p}"))
+                .collect::<Vec<_>>()
+                .join("\n");
             out.push(Item {
-                label: format!("List of {} file{}", files.len(), if files.len() == 1 { "" } else { "s" }),
+                label: format!(
+                    "List of {} file{}",
+                    files.len(),
+                    if files.len() == 1 { "" } else { "s" }
+                ),
                 insert: list,
                 kind: Kind::Snippet,
                 detail: Some("one “- path” line per file".into()),
             });
-            let names = files.iter().map(|p| p.rsplit('/').next().unwrap_or(p)).collect::<Vec<_>>().join(", ");
-            out.push(Item { label: "File names, comma separated".into(), insert: names, kind: Kind::Snippet, detail: None });
+            let names = files
+                .iter()
+                .map(|p| p.rsplit('/').next().unwrap_or(p))
+                .collect::<Vec<_>>()
+                .join(", ");
+            out.push(Item {
+                label: "File names, comma separated".into(),
+                insert: names,
+                kind: Kind::Snippet,
+                detail: None,
+            });
         }
         for (name, path) in &self.files {
-            out.push(Item { label: name.clone(), insert: name.clone(), kind: Kind::File, detail: Some(path.clone()) });
+            out.push(Item {
+                label: name.clone(),
+                insert: name.clone(),
+                kind: Kind::File,
+                detail: Some(path.clone()),
+            });
         }
         out
     }
@@ -385,7 +507,11 @@ impl Completer {
             while j < bytes.len() && is_word_char(bytes[j].1) {
                 j += 1;
             }
-            let end = if j < bytes.len() { bytes[j].0 } else { text.len() };
+            let end = if j < bytes.len() {
+                bytes[j].0
+            } else {
+                text.len()
+            };
             i = j;
             if in_code || line_comment {
                 continue;
@@ -394,7 +520,9 @@ impl Completer {
             let off = start + text[start..end].find(tok).unwrap_or(0);
             if tok.chars().count() < 3
                 || tok.contains(['_', '/', '.'])
-                || tok.chars().any(|c| c.is_numeric() || !c.is_alphabetic() && c != '\'' && c != '-')
+                || tok
+                    .chars()
+                    .any(|c| c.is_numeric() || !c.is_alphabetic() && c != '\'' && c != '-')
                 || tok.chars().skip(1).any(|c| c.is_uppercase())
                 || text[end..].starts_with(['(', '@', ':']) && !text[end..].starts_with(": ")
             {
@@ -447,7 +575,10 @@ impl Completer {
         // Most typos keep the first letter; only scan that slice of the dictionary.
         let first = lower.chars().next().unwrap().to_string();
         let start = d.words.partition_point(|w| w.as_str() < first.as_str());
-        for w in d.words[start..].iter().take_while(|w| w.starts_with(&first)) {
+        for w in d.words[start..]
+            .iter()
+            .take_while(|w| w.starts_with(&first))
+        {
             if let Some(dist) = within(w) {
                 all.push((dist, 2, w.clone()));
             }
@@ -459,7 +590,14 @@ impl Completer {
             v
         };
         let letters = sorted(&lower);
-        all.sort_by_key(|(dist, rank, w)| (*dist, sorted(w) != letters, *rank, w.len().abs_diff(lower.len())));
+        all.sort_by_key(|(dist, rank, w)| {
+            (
+                *dist,
+                sorted(w) != letters,
+                *rank,
+                w.len().abs_diff(lower.len()),
+            )
+        });
         let mut seen = HashSet::new();
         all.into_iter()
             .filter(|(_, _, w)| seen.insert(w.clone()))
@@ -484,7 +622,9 @@ fn damerau(a: &str, b: &str) -> usize {
     for i in 1..=n {
         for j in 1..=m {
             let cost = usize::from(a[i - 1] != b[j - 1]);
-            d[i][j] = (d[i - 1][j] + 1).min(d[i][j - 1] + 1).min(d[i - 1][j - 1] + cost);
+            d[i][j] = (d[i - 1][j] + 1)
+                .min(d[i][j - 1] + 1)
+                .min(d[i - 1][j - 1] + cost);
             if i > 1 && j > 1 && a[i - 1] == b[j - 2] && a[i - 2] == b[j - 1] {
                 d[i][j] = d[i][j].min(d[i - 2][j - 2] + 1);
             }
@@ -499,8 +639,16 @@ mod tests {
 
     fn c() -> Completer {
         Completer::new(
-            &["src/auth/AuthController.kt".into(), "src/auth/TotpService.kt".into()],
-            &["Add tests for TotpService", "Polish TOTP error messages", "Add TOTP verification", "Improve verification flow"],
+            &[
+                "src/auth/AuthController.kt".into(),
+                "src/auth/TotpService.kt".into(),
+            ],
+            &[
+                "Add tests for TotpService",
+                "Polish TOTP error messages",
+                "Add TOTP verification",
+                "Improve verification flow",
+            ],
         )
     }
 
@@ -535,7 +683,9 @@ mod tests {
         let text = "Fix teh login bug in AuthController and `foo_bar` recieve";
         let bad: Vec<&str> = c.misspelled(text).into_iter().map(|r| &text[r]).collect();
         assert_eq!(bad, vec!["teh", "recieve"]);
-        assert!(c.misspelled("Add TOTP to totp verification flow").is_empty());
+        assert!(c
+            .misspelled("Add TOTP to totp verification flow")
+            .is_empty());
         assert_eq!(c.corrections("recieve", 3)[0], "receive");
         assert_eq!(c.corrections("Teh", 3)[0], "The");
     }

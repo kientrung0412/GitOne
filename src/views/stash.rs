@@ -11,7 +11,9 @@ use crate::views::diff_view;
 
 impl Workspace {
     pub fn load_stash_detail(&mut self) {
-        let Some(repo) = self.repo.clone() else { return };
+        let Some(repo) = self.repo.clone() else {
+            return;
+        };
         self.stash_diff = None;
         match self.stash_mode {
             StashMode::Stashes => {
@@ -63,7 +65,11 @@ impl Workspace {
 
     pub fn render_stash(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let mode = self.stash_mode;
-        let seg = |id: &'static str, label: String, active: bool, m: StashMode, cx: &mut Context<Self>| {
+        let seg = |id: &'static str,
+                   label: String,
+                   active: bool,
+                   m: StashMode,
+                   cx: &mut Context<Self>| {
             div()
                 .id(id)
                 .flex_1()
@@ -73,8 +79,12 @@ impl Workspace {
                 .h(px(28.))
                 .rounded(px(5.))
                 .cursor_pointer()
-                .when(active, |d| d.bg(theme::active_tab()).text_color(theme::white()))
-                .when(!active, |d| d.text_color(theme::text()).hover(|s| s.bg(theme::hover())))
+                .when(active, |d| {
+                    d.bg(theme::active_tab()).text_color(theme::white())
+                })
+                .when(!active, |d| {
+                    d.text_color(theme::text()).hover(|s| s.bg(theme::hover()))
+                })
                 .child(label)
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.stash_mode = m;
@@ -90,17 +100,33 @@ impl Workspace {
             StashMode::Shelf => "Shelf: save changes as a temporary commit (a patch kept inside .git), independent of branches.",
         };
 
-        let mut items = div().id("stash-list").flex().flex_col().gap(px(2.)).flex_1().overflow_y_scroll().p(px(6.));
+        let mut items = div()
+            .id("stash-list")
+            .flex()
+            .flex_col()
+            .gap(px(2.))
+            .flex_1()
+            .overflow_y_scroll()
+            .p(px(6.));
         match mode {
             StashMode::Stashes => {
                 if self.snap.stashes.is_empty() {
-                    items = items.child(div().p(px(12.)).text_color(theme::text_muted()).child("No stashes"));
+                    items = items.child(
+                        div()
+                            .p(px(12.))
+                            .text_color(theme::text_muted())
+                            .child("No stashes"),
+                    );
                 }
                 for (i, s) in self.snap.stashes.iter().enumerate() {
                     let meta = format!(
                         "{} · {} · {} · {} file{}",
                         s.reference,
-                        if s.branch.is_empty() { "—" } else { &s.branch },
+                        if s.branch.is_empty() {
+                            "—"
+                        } else {
+                            &s.branch
+                        },
                         ui::relative_time(s.time),
                         s.files,
                         if s.files == 1 { "" } else { "s" }
@@ -110,11 +136,21 @@ impl Workspace {
             }
             StashMode::Shelf => {
                 if self.snap.shelves.is_empty() {
-                    items = items.child(div().p(px(12.)).text_color(theme::text_muted()).child("Nothing shelved"));
+                    items = items.child(
+                        div()
+                            .p(px(12.))
+                            .text_color(theme::text_muted())
+                            .child("Nothing shelved"),
+                    );
                 }
                 for (i, s) in self.snap.shelves.iter().enumerate() {
                     let n = s.meta.files.len();
-                    let meta = format!("{} · {} · {n} file{}", s.meta.branch, ui::relative_time(s.meta.time), if n == 1 { "" } else { "s" });
+                    let meta = format!(
+                        "{} · {} · {n} file{}",
+                        s.meta.branch,
+                        ui::relative_time(s.meta.time),
+                        if n == 1 { "" } else { "s" }
+                    );
                     items = items.child(self.stash_item(i, s.meta.message.clone(), meta, cx));
                 }
             }
@@ -142,14 +178,30 @@ impl Workspace {
                             .rounded(px(6.))
                             .border_1()
                             .border_color(theme::border_strong())
-                            .child(seg("seg-stash", format!("Stashes · {}", self.snap.stashes.len()), mode == StashMode::Stashes, StashMode::Stashes, cx))
-                            .child(seg("seg-shelf", format!("Shelf · {}", self.snap.shelves.len()), mode == StashMode::Shelf, StashMode::Shelf, cx)),
+                            .child(seg(
+                                "seg-stash",
+                                format!("Stashes · {}", self.snap.stashes.len()),
+                                mode == StashMode::Stashes,
+                                StashMode::Stashes,
+                                cx,
+                            ))
+                            .child(seg(
+                                "seg-shelf",
+                                format!("Shelf · {}", self.snap.shelves.len()),
+                                mode == StashMode::Shelf,
+                                StashMode::Shelf,
+                                cx,
+                            )),
                     )
                     .child(div().text_color(theme::text_muted()).child(description))
                     .child(
                         ui::button(
                             "stash-new",
-                            if mode == StashMode::Stashes { "Stash Changes…" } else { "Shelve Changes…" },
+                            if mode == StashMode::Stashes {
+                                "Stash Changes…"
+                            } else {
+                                "Shelve Changes…"
+                            },
                             Btn::Primary,
                         )
                         .w_full()
@@ -158,7 +210,11 @@ impl Workspace {
                                 this.show_toast("There are no local changes.", true, cx);
                                 return;
                             }
-                            let act = if mode == StashMode::Stashes { Act::PromptStash } else { Act::PromptShelve };
+                            let act = if mode == StashMode::Stashes {
+                                Act::PromptStash
+                            } else {
+                                Act::PromptShelve
+                            };
                             this.dispatch(act, w, cx);
                         })),
                     ),
@@ -166,10 +222,22 @@ impl Workspace {
             .child(items);
 
         let detail = self.render_stash_detail(window, cx);
-        div().flex().flex_1().min_w_0().child(left).child(detail).into_any_element()
+        div()
+            .flex()
+            .flex_1()
+            .min_w_0()
+            .child(left)
+            .child(detail)
+            .into_any_element()
     }
 
-    fn stash_item(&self, i: usize, title: String, meta: String, cx: &mut Context<Self>) -> AnyElement {
+    fn stash_item(
+        &self,
+        i: usize,
+        title: String,
+        meta: String,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let selected = i == self.stash_sel;
         div()
             .id(("stash-item", i))
@@ -182,8 +250,21 @@ impl Workspace {
             .cursor_pointer()
             .when(selected, |d| d.bg(theme::selected()))
             .when(!selected, |d| d.hover(|s| s.bg(theme::hover())))
-            .child(div().font_weight(gpui::FontWeight::MEDIUM).whitespace_nowrap().overflow_hidden().child(title))
-            .child(div().text_size(px(12.)).text_color(theme::text_muted()).whitespace_nowrap().overflow_hidden().child(meta))
+            .child(
+                div()
+                    .font_weight(gpui::FontWeight::MEDIUM)
+                    .whitespace_nowrap()
+                    .overflow_hidden()
+                    .child(title),
+            )
+            .child(
+                div()
+                    .text_size(px(12.))
+                    .text_color(theme::text_muted())
+                    .whitespace_nowrap()
+                    .overflow_hidden()
+                    .child(meta),
+            )
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.stash_sel = i;
                 this.stash_file_sel = 0;
@@ -200,7 +281,15 @@ impl Workspace {
                 Some(s) => (
                     s.message.clone(),
                     s.reference.clone(),
-                    format!("Saved from {} · {}", if s.branch.is_empty() { "—" } else { &s.branch }, ui::relative_time(s.time)),
+                    format!(
+                        "Saved from {} · {}",
+                        if s.branch.is_empty() {
+                            "—"
+                        } else {
+                            &s.branch
+                        },
+                        ui::relative_time(s.time)
+                    ),
                     true,
                 ),
                 None => (String::new(), String::new(), String::new(), false),
@@ -209,7 +298,11 @@ impl Workspace {
                 Some(s) => (
                     s.meta.message.clone(),
                     "shelf".into(),
-                    format!("Shelved from {} · {}", s.meta.branch, ui::relative_time(s.meta.time)),
+                    format!(
+                        "Shelved from {} · {}",
+                        s.meta.branch,
+                        ui::relative_time(s.meta.time)
+                    ),
                     true,
                 ),
                 None => (String::new(), String::new(), String::new(), false),
@@ -222,7 +315,11 @@ impl Workspace {
                 .items_center()
                 .justify_center()
                 .text_color(theme::text_muted())
-                .child(if mode == StashMode::Stashes { "Select a stash" } else { "Select a shelved change" })
+                .child(if mode == StashMode::Stashes {
+                    "Select a stash"
+                } else {
+                    "Select a shelved change"
+                })
                 .into_any_element();
         }
         let r1 = reference.clone();
@@ -313,9 +410,20 @@ impl Workspace {
                     .flex()
                     .items_baseline()
                     .gap(px(10.))
-                    .child(div().text_size(px(16.)).font_weight(gpui::FontWeight::SEMIBOLD).child(title))
+                    .child(
+                        div()
+                            .text_size(px(16.))
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .child(title),
+                    )
                     .when(mode == StashMode::Stashes, |d| {
-                        d.child(div().font_family(theme::MONO_FONT).text_size(px(12.)).text_color(theme::text_muted()).child(reference.clone()))
+                        d.child(
+                            div()
+                                .font_family(theme::MONO_FONT)
+                                .text_size(px(12.))
+                                .text_color(theme::text_muted())
+                                .child(reference.clone()),
+                        )
                     }),
             )
             .child(div().text_color(theme::text_muted()).child(saved_from))
@@ -333,7 +441,12 @@ impl Workspace {
             .border_color(theme::border())
             .overflow_y_scroll()
             .p(px(6.))
-            .child(div().px(px(8.)).py(px(8.)).child(ui::section_label(format!("FILES · {}", files.len()))))
+            .child(
+                div()
+                    .px(px(8.))
+                    .py(px(8.))
+                    .child(ui::section_label(format!("FILES · {}", files.len()))),
+            )
             .children(files.iter().enumerate().map(|(i, f)| {
                 div()
                     .id(("stash-file", i))
@@ -348,8 +461,22 @@ impl Workspace {
                     .text_size(px(12.5))
                     .when(i == file_sel, |d| d.bg(theme::selected()))
                     .when(i != file_sel, |d| d.hover(|s| s.bg(theme::hover())))
-                    .child(div().w(px(10.)).text_color(ui::status_color(f.status)).child(if f.status == FileStatus::Untracked { "A" } else { f.status.letter() }))
-                    .child(div().whitespace_nowrap().overflow_hidden().child(f.path.clone()))
+                    .child(
+                        div()
+                            .w(px(10.))
+                            .text_color(ui::status_color(f.status))
+                            .child(if f.status == FileStatus::Untracked {
+                                "A"
+                            } else {
+                                f.status.letter()
+                            }),
+                    )
+                    .child(
+                        div()
+                            .whitespace_nowrap()
+                            .overflow_hidden()
+                            .child(f.path.clone()),
+                    )
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.stash_file_sel = i;
                         this.load_stash_detail();
@@ -366,12 +493,20 @@ impl Workspace {
             .min_w_0()
             .child(header)
             .child(
-                div()
-                    .flex()
-                    .flex_1()
-                    .min_h_0()
-                    .child(file_list)
-                    .child(div().flex().flex_col().flex_1().min_w_0().child(diff_view::render_diff(&d, true, "Base", "Stashed", "stash-diff"))),
+                div().flex().flex_1().min_h_0().child(file_list).child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .flex_1()
+                        .min_w_0()
+                        .child(diff_view::render_diff(
+                            &d,
+                            true,
+                            "Base",
+                            "Stashed",
+                            "stash-diff",
+                        )),
+                ),
             )
             .into_any_element()
     }

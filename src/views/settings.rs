@@ -2,7 +2,8 @@
 //! (`git config --local`), with inherited global/system values shown alongside.
 
 use gpui::{
-    div, point, prelude::*, px, AnyElement, Context, Entity, MouseButton, MouseDownEvent, SharedString, Window,
+    div, point, prelude::*, px, AnyElement, Context, Entity, MouseButton, MouseDownEvent,
+    SharedString, Window,
 };
 
 use crate::app::{Act, ConfirmPurpose, InputPurpose, MenuItem, Workspace};
@@ -12,19 +13,67 @@ use crate::ui::{self, Btn};
 
 /// Options offered as a drop-down for well-known keys.
 const CHOICES: &[(&str, &str, &[&str])] = &[
-    ("core.autocrlf", "Convert line endings on checkout / commit", &["true", "false", "input"]),
-    ("core.filemode", "Track the executable bit of files", &["true", "false"]),
-    ("core.ignorecase", "Treat file names case-insensitively", &["true", "false"]),
-    ("pull.rebase", "Rebase instead of merge when pulling", &["false", "true", "merges", "interactive"]),
-    ("pull.ff", "Fast-forward behaviour of pull", &["true", "false", "only"]),
-    ("merge.ff", "Fast-forward behaviour of merge", &["true", "false", "only"]),
-    ("push.default", "What `git push` pushes without arguments", &["simple", "current", "upstream", "matching", "nothing"]),
-    ("push.autoSetupRemote", "Set upstream automatically on first push", &["true", "false"]),
-    ("fetch.prune", "Remove deleted remote branches on fetch", &["true", "false"]),
-    ("rebase.autoStash", "Stash local changes around a rebase", &["true", "false"]),
-    ("rebase.updateRefs", "Move stacked branches during a rebase", &["true", "false"]),
+    (
+        "core.autocrlf",
+        "Convert line endings on checkout / commit",
+        &["true", "false", "input"],
+    ),
+    (
+        "core.filemode",
+        "Track the executable bit of files",
+        &["true", "false"],
+    ),
+    (
+        "core.ignorecase",
+        "Treat file names case-insensitively",
+        &["true", "false"],
+    ),
+    (
+        "pull.rebase",
+        "Rebase instead of merge when pulling",
+        &["false", "true", "merges", "interactive"],
+    ),
+    (
+        "pull.ff",
+        "Fast-forward behaviour of pull",
+        &["true", "false", "only"],
+    ),
+    (
+        "merge.ff",
+        "Fast-forward behaviour of merge",
+        &["true", "false", "only"],
+    ),
+    (
+        "push.default",
+        "What `git push` pushes without arguments",
+        &["simple", "current", "upstream", "matching", "nothing"],
+    ),
+    (
+        "push.autoSetupRemote",
+        "Set upstream automatically on first push",
+        &["true", "false"],
+    ),
+    (
+        "fetch.prune",
+        "Remove deleted remote branches on fetch",
+        &["true", "false"],
+    ),
+    (
+        "rebase.autoStash",
+        "Stash local changes around a rebase",
+        &["true", "false"],
+    ),
+    (
+        "rebase.updateRefs",
+        "Move stacked branches during a rebase",
+        &["true", "false"],
+    ),
     ("commit.gpgsign", "Sign every commit", &["true", "false"]),
-    ("tag.gpgsign", "Sign every annotated tag", &["true", "false"]),
+    (
+        "tag.gpgsign",
+        "Sign every annotated tag",
+        &["true", "false"],
+    ),
 ];
 
 const IDENTITY: &[(&str, &str)] = &[
@@ -46,11 +95,19 @@ pub struct GitConfigState {
 impl GitConfigState {
     fn local(&self, key: &str) -> Option<&str> {
         let key = key.to_lowercase();
-        self.local.iter().rev().find(|(k, _)| k.to_lowercase() == key).map(|(_, v)| v.as_str())
+        self.local
+            .iter()
+            .rev()
+            .find(|(k, _)| k.to_lowercase() == key)
+            .map(|(_, v)| v.as_str())
     }
     fn inherited(&self, key: &str) -> Option<&str> {
         let key = key.to_lowercase();
-        self.inherited.iter().rev().find(|(k, _)| k.to_lowercase() == key).map(|(_, v)| v.as_str())
+        self.inherited
+            .iter()
+            .rev()
+            .find(|(k, _)| k.to_lowercase() == key)
+            .map(|(_, v)| v.as_str())
     }
     fn count(&self, key: &str) -> usize {
         self.local.iter().filter(|(k, _)| k == key).count()
@@ -98,7 +155,9 @@ impl Workspace {
 
     /// Re-read config values without touching what is typed in the identity fields.
     pub fn refresh_git_config(&mut self, cx: &mut Context<Self>) {
-        let Some(repo) = self.repo.clone() else { return };
+        let Some(repo) = self.repo.clone() else {
+            return;
+        };
         let Some(st) = &mut self.git_cfg else { return };
         st.local = repo.config_list("local");
         let mut inherited = repo.config_list("system");
@@ -125,7 +184,12 @@ impl Workspace {
         }
     }
 
-    pub fn dispatch_settings(&mut self, act: SettingsAct, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn dispatch_settings(
+        &mut self,
+        act: SettingsAct,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         match act {
             SettingsAct::WriteCommitGraph => {
                 self.run_git_then(
@@ -175,7 +239,12 @@ impl Workspace {
                 );
             }
             SettingsAct::EditValue(key) => {
-                let current = self.git_cfg.as_ref().and_then(|s| s.local(&key)).unwrap_or_default().to_string();
+                let current = self
+                    .git_cfg
+                    .as_ref()
+                    .and_then(|s| s.local(&key))
+                    .unwrap_or_default()
+                    .to_string();
                 self.open_input(
                     format!("Edit {key}"),
                     Some("Stored in this repository's .git/config.".into()),
@@ -214,7 +283,12 @@ impl Workspace {
                 let url = self
                     .git_cfg
                     .as_ref()
-                    .and_then(|s| s.remotes.iter().find(|(n, _)| *n == name).map(|(_, u)| u.clone()))
+                    .and_then(|s| {
+                        s.remotes
+                            .iter()
+                            .find(|(n, _)| *n == name)
+                            .map(|(_, u)| u.clone())
+                    })
                     .unwrap_or_default();
                 self.open_input(
                     format!("Edit remote {name}"),
@@ -241,7 +315,10 @@ impl Workspace {
             SettingsAct::AddRemote => {
                 self.open_input(
                     "Add Remote",
-                    Some("Enter a name and URL, e.g. upstream https://github.com/org/repo.git".into()),
+                    Some(
+                        "Enter a name and URL, e.g. upstream https://github.com/org/repo.git"
+                            .into(),
+                    ),
                     "",
                     "Add",
                     InputPurpose::AddRemote,
@@ -258,7 +335,14 @@ impl Workspace {
             self.load_git_config(window, cx);
         }
 
-        let mut page = div().flex().flex_col().gap(px(28.)).w(px(860.)).max_w_full().px(px(32.)).py(px(28.));
+        let mut page = div()
+            .flex()
+            .flex_col()
+            .gap(px(28.))
+            .w(px(860.))
+            .max_w_full()
+            .px(px(32.))
+            .py(px(28.));
 
         // ---- appearance
         let font = theme::ui_font();
@@ -266,19 +350,34 @@ impl Workspace {
             section("Appearance", "Applies to GitOne on this computer.").child(row(
                 "Interface font",
                 "Font used for menus, lists and labels. Code and diffs always use JetBrains Mono.",
-                dropdown("font-dd", font.to_string(), false, cx, move |this, pos, cx| {
-                    let cur = theme::ui_font();
-                    let items = theme::UI_FONTS
-                        .iter()
-                        .map(|f| MenuItem::new(*f, Act::SetUiFont(f.to_string())).checked(cur.as_ref() == *f))
-                        .collect();
-                    this.open_menu(pos, items, cx);
-                }),
+                dropdown(
+                    "font-dd",
+                    font.to_string(),
+                    false,
+                    cx,
+                    move |this, pos, cx| {
+                        let cur = theme::ui_font();
+                        let items = theme::UI_FONTS
+                            .iter()
+                            .map(|f| {
+                                MenuItem::new(*f, Act::SetUiFont(f.to_string()))
+                                    .checked(cur.as_ref() == *f)
+                            })
+                            .collect();
+                        this.open_menu(pos, items, cx);
+                    },
+                ),
             )),
         );
 
         let Some(st) = &self.git_cfg else {
-            return scroll(page.child(div().text_color(theme::text_muted()).child("Open a repository to edit its git configuration.")));
+            return scroll(
+                page.child(
+                    div()
+                        .text_color(theme::text_muted())
+                        .child("Open a repository to edit its git configuration."),
+                ),
+            );
         };
 
         // ---- identity
@@ -287,14 +386,17 @@ impl Workspace {
             "Author used for commits in this repository. Leave a field empty to use the global value shown in grey.",
         );
         for ((key, label), input) in IDENTITY.iter().zip(st.identity.iter()) {
-            ident = ident.child(row(*label, *key, div().w(px(320.)).flex().child(input.clone())));
+            ident = ident.child(row(
+                *label,
+                *key,
+                div().w(px(320.)).flex().child(input.clone()),
+            ));
         }
-        ident = ident.child(
-            div().flex().justify_end().pt(px(4.)).child(
-                ui::button("save-identity", "Save identity", Btn::Primary)
-                    .on_click(cx.listener(|this, _, w, cx| this.dispatch_settings(SettingsAct::SaveIdentity, w, cx))),
-            ),
-        );
+        ident = ident.child(div().flex().justify_end().pt(px(4.)).child(
+            ui::button("save-identity", "Save identity", Btn::Primary).on_click(cx.listener(
+                |this, _, w, cx| this.dispatch_settings(SettingsAct::SaveIdentity, w, cx),
+            )),
+        ));
         page = page.child(ident);
 
         // ---- behaviour
@@ -311,31 +413,50 @@ impl Workspace {
                 (None, None) => "default".to_string(),
             };
             let key_s = key.to_string();
-            let control = dropdown(("cfg-dd", i), shown, local.is_none(), cx, move |this, pos, cx| {
-                let mut items = vec![MenuItem::header(key_s.clone())];
-                for o in options.iter() {
+            let control = dropdown(
+                ("cfg-dd", i),
+                shown,
+                local.is_none(),
+                cx,
+                move |this, pos, cx| {
+                    let mut items = vec![MenuItem::header(key_s.clone())];
+                    for o in options.iter() {
+                        items.push(
+                            MenuItem::new(*o, Act::SetConfig(key_s.clone(), Some(o.to_string())))
+                                .checked(local.as_deref() == Some(*o)),
+                        );
+                    }
+                    items.push(MenuItem::sep());
+                    let hint = inherited
+                        .as_ref()
+                        .map(|v| format!("global: {v}"))
+                        .unwrap_or_else(|| "git default".into());
                     items.push(
-                        MenuItem::new(*o, Act::SetConfig(key_s.clone(), Some(o.to_string())))
-                            .checked(local.as_deref() == Some(*o)),
-                    );
-                }
-                items.push(MenuItem::sep());
-                let hint = inherited.as_ref().map(|v| format!("global: {v}")).unwrap_or_else(|| "git default".into());
-                items.push(
-                    MenuItem::new("Not set in this repository", Act::SetConfig(key_s.clone(), None))
+                        MenuItem::new(
+                            "Not set in this repository",
+                            Act::SetConfig(key_s.clone(), None),
+                        )
                         .checked(local.is_none())
                         .hint(hint),
-                );
-                this.open_menu(pos, items, cx);
-            });
+                    );
+                    this.open_menu(pos, items, cx);
+                },
+            );
             behaviour = behaviour.child(row(*key, *desc, control));
         }
         page = page.child(behaviour);
 
         // ---- remotes
-        let mut remotes = section("Remotes", "Repositories this project fetches from and pushes to.");
+        let mut remotes = section(
+            "Remotes",
+            "Repositories this project fetches from and pushes to.",
+        );
         if st.remotes.is_empty() {
-            remotes = remotes.child(div().text_color(theme::text_muted()).child("No remotes configured."));
+            remotes = remotes.child(
+                div()
+                    .text_color(theme::text_muted())
+                    .child("No remotes configured."),
+            );
         }
         for (i, (name, url)) in st.remotes.iter().enumerate() {
             let (n1, n2) = (name.clone(), name.clone());
@@ -348,7 +469,13 @@ impl Workspace {
                     .px(px(12.))
                     .rounded(px(6.))
                     .bg(theme::panel())
-                    .child(div().w(px(120.)).flex_none().font_weight(gpui::FontWeight::SEMIBOLD).child(name.clone()))
+                    .child(
+                        div()
+                            .w(px(120.))
+                            .flex_none()
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .child(name.clone()),
+                    )
                     .child(
                         div()
                             .flex_1()
@@ -361,22 +488,23 @@ impl Workspace {
                             .text_color(theme::text_muted())
                             .child(url.clone()),
                     )
-                    .child(
-                        ui::link(("remote-edit", i), "Edit")
-                            .on_click(cx.listener(move |this, _, w, cx| this.dispatch_settings(SettingsAct::EditRemote(n1.clone()), w, cx))),
-                    )
-                    .child(
-                        ui::link(("remote-rm", i), "Remove")
-                            .on_click(cx.listener(move |this, _, w, cx| this.dispatch_settings(SettingsAct::RemoveRemote(n2.clone()), w, cx))),
-                    ),
+                    .child(ui::link(("remote-edit", i), "Edit").on_click(cx.listener(
+                        move |this, _, w, cx| {
+                            this.dispatch_settings(SettingsAct::EditRemote(n1.clone()), w, cx)
+                        },
+                    )))
+                    .child(ui::link(("remote-rm", i), "Remove").on_click(cx.listener(
+                        move |this, _, w, cx| {
+                            this.dispatch_settings(SettingsAct::RemoveRemote(n2.clone()), w, cx)
+                        },
+                    ))),
             );
         }
-        remotes = remotes.child(
-            div().flex().pt(px(4.)).child(
-                ui::button("add-remote", "Add remote…", Btn::Default)
-                    .on_click(cx.listener(|this, _, w, cx| this.dispatch_settings(SettingsAct::AddRemote, w, cx))),
+        remotes = remotes.child(div().flex().pt(px(4.)).child(
+            ui::button("add-remote", "Add remote…", Btn::Default).on_click(
+                cx.listener(|this, _, w, cx| this.dispatch_settings(SettingsAct::AddRemote, w, cx)),
             ),
-        );
+        ));
         page = page.child(remotes);
 
         // ---- performance
@@ -398,8 +526,17 @@ impl Workspace {
         page = page.child(perf);
 
         // ---- raw local config
-        let mut raw = section("All local entries", "Everything in .git/config (git config --local --list).");
-        let mut table = div().flex().flex_col().rounded(px(6.)).border_1().border_color(theme::border()).overflow_hidden();
+        let mut raw = section(
+            "All local entries",
+            "Everything in .git/config (git config --local --list).",
+        );
+        let mut table = div()
+            .flex()
+            .flex_col()
+            .rounded(px(6.))
+            .border_1()
+            .border_color(theme::border())
+            .overflow_hidden();
         for (i, (key, value)) in st.local.iter().enumerate() {
             let editable = st.count(key) == 1;
             let (k1, k2) = (key.clone(), key.clone());
@@ -414,18 +551,34 @@ impl Workspace {
                     .when(i % 2 == 1, |d| d.bg(theme::panel_alt()))
                     .font_family(theme::MONO_FONT)
                     .text_size(px(12.))
-                    .child(div().w(px(280.)).flex_none().text_color(theme::blue()).child(key.clone()))
-                    .child(div().flex_1().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap().child(value.clone()))
-                    .when(editable, |d| {
-                        d.child(
-                            ui::link(("raw-edit", i), "Edit")
-                                .on_click(cx.listener(move |this, _, w, cx| this.dispatch_settings(SettingsAct::EditValue(k1.clone()), w, cx))),
-                        )
-                    })
                     .child(
-                        ui::link(("raw-unset", i), "Unset")
-                            .on_click(cx.listener(move |this, _, w, cx| this.dispatch_settings(SettingsAct::Unset(k2.clone()), w, cx))),
-                    ),
+                        div()
+                            .w(px(280.))
+                            .flex_none()
+                            .text_color(theme::blue())
+                            .child(key.clone()),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .text_ellipsis()
+                            .whitespace_nowrap()
+                            .child(value.clone()),
+                    )
+                    .when(editable, |d| {
+                        d.child(ui::link(("raw-edit", i), "Edit").on_click(cx.listener(
+                            move |this, _, w, cx| {
+                                this.dispatch_settings(SettingsAct::EditValue(k1.clone()), w, cx)
+                            },
+                        )))
+                    })
+                    .child(ui::link(("raw-unset", i), "Unset").on_click(cx.listener(
+                        move |this, _, w, cx| {
+                            this.dispatch_settings(SettingsAct::Unset(k2.clone()), w, cx)
+                        },
+                    ))),
             );
         }
         raw = raw.child(table).child(
@@ -434,12 +587,14 @@ impl Workspace {
                 .gap(px(8.))
                 .pt(px(4.))
                 .child(
-                    ui::button("add-entry", "Add entry…", Btn::Default)
-                        .on_click(cx.listener(|this, _, w, cx| this.dispatch_settings(SettingsAct::AddEntry, w, cx))),
+                    ui::button("add-entry", "Add entry…", Btn::Default).on_click(cx.listener(
+                        |this, _, w, cx| this.dispatch_settings(SettingsAct::AddEntry, w, cx),
+                    )),
                 )
                 .child(
-                    ui::button("reload-cfg", "Reload", Btn::Default)
-                        .on_click(cx.listener(|this, _, w, cx| this.dispatch_settings(SettingsAct::Reload, w, cx))),
+                    ui::button("reload-cfg", "Reload", Btn::Default).on_click(cx.listener(
+                        |this, _, w, cx| this.dispatch_settings(SettingsAct::Reload, w, cx),
+                    )),
                 ),
         );
         page = page.child(raw);
@@ -464,11 +619,26 @@ fn section(title: &'static str, subtitle: &'static str) -> gpui::Div {
         .flex()
         .flex_col()
         .gap(px(8.))
-        .child(div().text_size(px(15.)).font_weight(gpui::FontWeight::SEMIBOLD).child(title))
-        .child(div().text_size(px(12.)).text_color(theme::text_muted()).pb(px(4.)).child(subtitle))
+        .child(
+            div()
+                .text_size(px(15.))
+                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .child(title),
+        )
+        .child(
+            div()
+                .text_size(px(12.))
+                .text_color(theme::text_muted())
+                .pb(px(4.))
+                .child(subtitle),
+        )
 }
 
-fn row(label: impl Into<SharedString>, desc: impl Into<SharedString>, control: impl IntoElement) -> gpui::Div {
+fn row(
+    label: impl Into<SharedString>,
+    desc: impl Into<SharedString>,
+    control: impl IntoElement,
+) -> gpui::Div {
     div()
         .flex()
         .items_center()
@@ -483,7 +653,12 @@ fn row(label: impl Into<SharedString>, desc: impl Into<SharedString>, control: i
                 .flex()
                 .flex_col()
                 .child(div().text_size(px(13.)).child(label.into()))
-                .child(div().text_size(px(12.)).text_color(theme::text_faint()).child(desc.into())),
+                .child(
+                    div()
+                        .text_size(px(12.))
+                        .text_color(theme::text_faint())
+                        .child(desc.into()),
+                ),
         )
         .child(control)
 }
@@ -517,7 +692,11 @@ fn dropdown(
                 .overflow_hidden()
                 .whitespace_nowrap()
                 .text_ellipsis()
-                .text_color(if inherited { theme::text_muted() } else { theme::text() })
+                .text_color(if inherited {
+                    theme::text_muted()
+                } else {
+                    theme::text()
+                })
                 .child(value),
         )
         .child(ui::icon("icons/chevron-down.svg", 11., theme::text()))

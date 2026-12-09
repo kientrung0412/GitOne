@@ -42,7 +42,10 @@ pub struct GraphBuilder {
 
 impl GraphBuilder {
     pub fn new(linear: bool) -> Self {
-        GraphBuilder { linear, ..Default::default() }
+        GraphBuilder {
+            linear,
+            ..Default::default()
+        }
     }
 
     pub fn push(&mut self, commits: &[CommitInfo], more_coming: bool) -> Vec<GraphRow> {
@@ -54,12 +57,29 @@ impl GraphBuilder {
                 .map(|i| {
                     let mut edges = Vec::new();
                     if first + i > 0 {
-                        edges.push(Edge { from_lane: 0, from: Pos::Top, to_lane: 0, to: Pos::Center, color: 0 });
+                        edges.push(Edge {
+                            from_lane: 0,
+                            from: Pos::Top,
+                            to_lane: 0,
+                            to: Pos::Center,
+                            color: 0,
+                        });
                     }
                     if i + 1 < n || more_coming {
-                        edges.push(Edge { from_lane: 0, from: Pos::Center, to_lane: 0, to: Pos::Bottom, color: 0 });
+                        edges.push(Edge {
+                            from_lane: 0,
+                            from: Pos::Center,
+                            to_lane: 0,
+                            to: Pos::Bottom,
+                            color: 0,
+                        });
                     }
-                    GraphRow { lane: 0, color: 0, edges, width: 1 }
+                    GraphRow {
+                        lane: 0,
+                        color: 0,
+                        edges,
+                        width: 1,
+                    }
                 })
                 .collect();
         }
@@ -80,7 +100,10 @@ impl GraphBuilder {
             let (lane, color) = if let Some(&first) = waiting.first() {
                 (first, lanes[first].as_ref().map(|l| l.1).unwrap_or(0))
             } else {
-                let free = lanes.iter().position(|l| l.is_none()).unwrap_or(lanes.len());
+                let free = lanes
+                    .iter()
+                    .position(|l| l.is_none())
+                    .unwrap_or(lanes.len());
                 if free == lanes.len() {
                     lanes.push(None);
                 }
@@ -93,9 +116,21 @@ impl GraphBuilder {
             for (i, l) in lanes.iter().enumerate() {
                 if let Some((h, c)) = l {
                     if *h == commit.hash {
-                        edges.push(Edge { from_lane: i, from: Pos::Top, to_lane: lane, to: Pos::Center, color: *c });
+                        edges.push(Edge {
+                            from_lane: i,
+                            from: Pos::Top,
+                            to_lane: lane,
+                            to: Pos::Center,
+                            color: *c,
+                        });
                     } else {
-                        edges.push(Edge { from_lane: i, from: Pos::Top, to_lane: i, to: Pos::Bottom, color: *c });
+                        edges.push(Edge {
+                            from_lane: i,
+                            from: Pos::Top,
+                            to_lane: i,
+                            to: Pos::Bottom,
+                            color: *c,
+                        });
                     }
                 }
             }
@@ -108,17 +143,38 @@ impl GraphBuilder {
                 if pi == 0 {
                     // Continue in our own lane unless another lane already waits for the parent.
                     if let Some(existing) = existing {
-                        edges.push(Edge { from_lane: lane, from: Pos::Center, to_lane: existing, to: Pos::Bottom, color });
+                        edges.push(Edge {
+                            from_lane: lane,
+                            from: Pos::Center,
+                            to_lane: existing,
+                            to: Pos::Bottom,
+                            color,
+                        });
                     } else {
                         lanes[lane] = Some((parent.clone(), color));
                         waiting_on.entry(parent.clone()).or_default().push(lane);
-                        edges.push(Edge { from_lane: lane, from: Pos::Center, to_lane: lane, to: Pos::Bottom, color });
+                        edges.push(Edge {
+                            from_lane: lane,
+                            from: Pos::Center,
+                            to_lane: lane,
+                            to: Pos::Bottom,
+                            color,
+                        });
                     }
                 } else if let Some(existing) = existing {
                     let c = lanes[existing].as_ref().map(|l| l.1).unwrap_or(color);
-                    edges.push(Edge { from_lane: lane, from: Pos::Center, to_lane: existing, to: Pos::Bottom, color: c });
+                    edges.push(Edge {
+                        from_lane: lane,
+                        from: Pos::Center,
+                        to_lane: existing,
+                        to: Pos::Bottom,
+                        color: c,
+                    });
                 } else {
-                    let free = lanes.iter().position(|l| l.is_none()).unwrap_or(lanes.len());
+                    let free = lanes
+                        .iter()
+                        .position(|l| l.is_none())
+                        .unwrap_or(lanes.len());
                     if free == lanes.len() {
                         lanes.push(None);
                     }
@@ -126,7 +182,13 @@ impl GraphBuilder {
                     self.next_color += 1;
                     lanes[free] = Some((parent.clone(), c));
                     waiting_on.entry(parent.clone()).or_default().push(free);
-                    edges.push(Edge { from_lane: lane, from: Pos::Center, to_lane: free, to: Pos::Bottom, color: c });
+                    edges.push(Edge {
+                        from_lane: lane,
+                        from: Pos::Center,
+                        to_lane: free,
+                        to: Pos::Bottom,
+                        color: c,
+                    });
                 }
             }
 
@@ -139,7 +201,12 @@ impl GraphBuilder {
                 .max()
                 .unwrap_or(1)
                 .max(lane + 1);
-            rows.push(GraphRow { lane, color, edges, width });
+            rows.push(GraphRow {
+                lane,
+                color,
+                edges,
+                width,
+            });
         }
         self.rows_built += commits.len();
         rows

@@ -9,9 +9,9 @@ mod git;
 mod graph;
 mod highlight;
 mod text_file;
-mod tree;
 mod text_input;
 mod theme;
+mod tree;
 mod ui;
 mod views;
 
@@ -48,51 +48,56 @@ fn main() {
         println!("gitone {}", env!("CARGO_PKG_VERSION"));
         return;
     }
-    let repo_path: Option<PathBuf> = args.get(1).filter(|a| !a.starts_with('-')).map(PathBuf::from);
+    let repo_path: Option<PathBuf> = args
+        .get(1)
+        .filter(|a| !a.starts_with('-'))
+        .map(PathBuf::from);
 
-    Application::new().with_assets(ui::Assets).run(move |cx: &mut App| {
-        load_fonts(cx);
-        if let Some(font) = app::Settings::load().ui_font {
-            theme::set_ui_font(&font);
-        }
-        text_input::bind_keys(cx);
-        app::bind_keys(cx);
-        views::diff_pane::bind_keys(cx);
-        views::terminal::bind_keys(cx);
-        completion::preload();
-
-        let bounds = Bounds::centered(None, size(px(1440.), px(900.)), cx);
-        let window = cx
-            .open_window(
-                WindowOptions {
-                    window_bounds: Some(WindowBounds::Windowed(bounds)),
-                    titlebar: Some(TitlebarOptions {
-                        title: Some("GitOne".into()),
-                        ..Default::default()
-                    }),
-                    window_min_size: Some(size(px(1000.), px(620.))),
-                    app_id: Some("gitone".into()),
-                    focus: true,
-                    show: true,
-                    ..Default::default()
-                },
-                |window, cx| cx.new(|cx| app::Workspace::new(repo_path.clone(), window, cx)),
-            )
-            .expect("failed to open the GitOne window");
-
-        window
-            .update(cx, |view, window, cx| {
-                window.focus(&view.focus_handle(cx));
-                cx.activate(true);
-            })
-            .ok();
-        cx.on_window_closed(|cx| {
-            if cx.windows().is_empty() {
-                cx.quit();
+    Application::new()
+        .with_assets(ui::Assets)
+        .run(move |cx: &mut App| {
+            load_fonts(cx);
+            if let Some(font) = app::Settings::load().ui_font {
+                theme::set_ui_font(&font);
             }
-        })
-        .detach();
-    });
+            text_input::bind_keys(cx);
+            app::bind_keys(cx);
+            views::diff_pane::bind_keys(cx);
+            views::terminal::bind_keys(cx);
+            completion::preload();
+
+            let bounds = Bounds::centered(None, size(px(1440.), px(900.)), cx);
+            let window = cx
+                .open_window(
+                    WindowOptions {
+                        window_bounds: Some(WindowBounds::Windowed(bounds)),
+                        titlebar: Some(TitlebarOptions {
+                            title: Some("GitOne".into()),
+                            ..Default::default()
+                        }),
+                        window_min_size: Some(size(px(1000.), px(620.))),
+                        app_id: Some("gitone".into()),
+                        focus: true,
+                        show: true,
+                        ..Default::default()
+                    },
+                    |window, cx| cx.new(|cx| app::Workspace::new(repo_path.clone(), window, cx)),
+                )
+                .expect("failed to open the GitOne window");
+
+            window
+                .update(cx, |view, window, cx| {
+                    window.focus(&view.focus_handle(cx));
+                    cx.activate(true);
+                })
+                .ok();
+            cx.on_window_closed(|cx| {
+                if cx.windows().is_empty() {
+                    cx.quit();
+                }
+            })
+            .detach();
+        });
 }
 
 fn load_fonts(cx: &mut App) {

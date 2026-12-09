@@ -22,9 +22,10 @@ use futures::channel::mpsc::{unbounded, UnboundedSender};
 use futures::StreamExt;
 use gpui::prelude::*;
 use gpui::{
-    canvas, div, font, px, rgb, App, Bounds, ClipboardItem, Context, EventEmitter, FocusHandle, Focusable,
-    FontWeight, HighlightStyle, Hsla, KeyBinding, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent,
-    NoAction, Pixels, ScrollWheelEvent, StyledText, Task, UnderlineStyle, Window,
+    canvas, div, font, px, rgb, App, Bounds, ClipboardItem, Context, EventEmitter, FocusHandle,
+    Focusable, FontWeight, HighlightStyle, Hsla, KeyBinding, KeyDownEvent, MouseButton,
+    MouseDownEvent, MouseMoveEvent, NoAction, Pixels, ScrollWheelEvent, StyledText, Task,
+    UnderlineStyle, Window,
 };
 
 use crate::theme;
@@ -37,10 +38,42 @@ const PAD: f32 = 6.;
 pub fn bind_keys(cx: &mut App) {
     let ctx = Some("Terminal");
     let keys = [
-        "f5", "ctrl-r", "ctrl-shift-f", "escape", "ctrl-o", "ctrl-1", "ctrl-2", "ctrl-3", "ctrl-4", "ctrl-5",
-        "ctrl-6", "ctrl-7", "ctrl-8", "ctrl-,", "ctrl-q", "up", "down", "k", "j", "ctrl-k", "ctrl-t", "ctrl-b",
-        "ctrl-f", "ctrl-d", "ctrl-a", "ctrl-/", "ctrl-shift-k", "ctrl-shift-n", "ctrl-alt-s", "ctrl-alt-z", "f1",
-        "enter", "delete", "home", "end", "space",
+        "f5",
+        "ctrl-r",
+        "ctrl-shift-f",
+        "escape",
+        "ctrl-o",
+        "ctrl-1",
+        "ctrl-2",
+        "ctrl-3",
+        "ctrl-4",
+        "ctrl-5",
+        "ctrl-6",
+        "ctrl-7",
+        "ctrl-8",
+        "ctrl-,",
+        "ctrl-q",
+        "up",
+        "down",
+        "k",
+        "j",
+        "ctrl-k",
+        "ctrl-t",
+        "ctrl-b",
+        "ctrl-f",
+        "ctrl-d",
+        "ctrl-a",
+        "ctrl-/",
+        "ctrl-shift-k",
+        "ctrl-shift-n",
+        "ctrl-alt-s",
+        "ctrl-alt-z",
+        "f1",
+        "enter",
+        "delete",
+        "home",
+        "end",
+        "space",
     ];
     cx.bind_keys(keys.iter().map(|k| KeyBinding::new(k, NoAction, ctx)));
 }
@@ -97,13 +130,23 @@ fn default_shell() -> tty::Shell {
         if Path::new(&ps).exists() {
             return tty::Shell::new(ps, vec!["-NoLogo".into()]);
         }
-        tty::Shell::new(std::env::var("COMSPEC").unwrap_or_else(|_| "cmd.exe".into()), vec![])
+        tty::Shell::new(
+            std::env::var("COMSPEC").unwrap_or_else(|_| "cmd.exe".into()),
+            vec![],
+        )
     }
     #[cfg(not(windows))]
     {
-        let sh = std::env::var("SHELL").ok().filter(|s| Path::new(s).exists()).unwrap_or_else(|| {
-            if Path::new("/bin/bash").exists() { "/bin/bash".into() } else { "/bin/sh".into() }
-        });
+        let sh = std::env::var("SHELL")
+            .ok()
+            .filter(|s| Path::new(s).exists())
+            .unwrap_or_else(|| {
+                if Path::new("/bin/bash").exists() {
+                    "/bin/bash".into()
+                } else {
+                    "/bin/sh".into()
+                }
+            });
         tty::Shell::new(sh, vec![])
     }
 }
@@ -123,20 +166,44 @@ impl TerminalView {
             #[cfg(windows)]
             escape_args: true,
         };
-        let size = WindowSize { num_lines: lines, num_cols: cols, cell_width: 8, cell_height: LINE_H as u16 };
+        let size = WindowSize {
+            num_lines: lines,
+            num_cols: cols,
+            cell_width: 8,
+            cell_height: LINE_H as u16,
+        };
         let pty = tty::new(&opts, size, 0)?;
         let (tx, rx) = unbounded();
         let listener = Listener(tx);
-        let config = Config { scrolling_history: 10_000, ..Config::default() };
-        let term = Arc::new(FairMutex::new(Term::new(config, &TermSize::new(cols as usize, lines as usize), listener.clone())));
+        let config = Config {
+            scrolling_history: 10_000,
+            ..Config::default()
+        };
+        let term = Arc::new(FairMutex::new(Term::new(
+            config,
+            &TermSize::new(cols as usize, lines as usize),
+            listener.clone(),
+        )));
         let ev_loop = EventLoop::new(term.clone(), listener, pty, true, false)?;
         let notifier = Notifier(ev_loop.channel());
         ev_loop.spawn();
-        Ok(Pending { term, notifier, rx, cols, lines })
+        Ok(Pending {
+            term,
+            notifier,
+            rx,
+            cols,
+            lines,
+        })
     }
 
     pub fn new(p: Pending, cx: &mut Context<Self>) -> Self {
-        let Pending { term, notifier, mut rx, cols, lines } = p;
+        let Pending {
+            term,
+            notifier,
+            mut rx,
+            cols,
+            lines,
+        } = p;
         let events = cx.spawn(async move |this, cx| {
             while let Some(first) = rx.next().await {
                 let mut batch = vec![first];
@@ -176,7 +243,10 @@ impl TerminalView {
             TermEvent::PtyWrite(s) => self.notifier.notify(s.into_bytes()),
             TermEvent::ClipboardStore(_, s) => cx.write_to_clipboard(ClipboardItem::new_string(s)),
             TermEvent::ClipboardLoad(_, f) => {
-                let text = cx.read_from_clipboard().and_then(|c| c.text()).unwrap_or_default();
+                let text = cx
+                    .read_from_clipboard()
+                    .and_then(|c| c.text())
+                    .unwrap_or_default();
                 self.notifier.notify(f(&text).into_bytes());
             }
             TermEvent::ColorRequest(i, f) => {
@@ -211,7 +281,9 @@ impl TerminalView {
     }
 
     pub fn paste(&mut self, cx: &mut Context<Self>) {
-        let Some(text) = cx.read_from_clipboard().and_then(|c| c.text()) else { return };
+        let Some(text) = cx.read_from_clipboard().and_then(|c| c.text()) else {
+            return;
+        };
         let bracketed = self.term.lock().mode().contains(TermMode::BRACKETED_PASTE);
         let text = text.replace("\r\n", "\r").replace('\n', "\r");
         if bracketed {
@@ -222,7 +294,11 @@ impl TerminalView {
     }
 
     fn copy(&mut self, cx: &mut Context<Self>) -> bool {
-        let text = self.term.lock().selection_to_string().filter(|s| !s.is_empty());
+        let text = self
+            .term
+            .lock()
+            .selection_to_string()
+            .filter(|s| !s.is_empty());
         match text {
             Some(s) => {
                 cx.write_to_clipboard(ClipboardItem::new_string(s));
@@ -234,7 +310,10 @@ impl TerminalView {
 
     /// Called during prepaint with the text area; resizes the PTY to fit.
     fn fit(&mut self, bounds: Bounds<Pixels>, cell_w: f32, cx: &mut Context<Self>) {
-        self.origin = (f32::from(bounds.origin.x) + PAD, f32::from(bounds.origin.y) + 2.);
+        self.origin = (
+            f32::from(bounds.origin.x) + PAD,
+            f32::from(bounds.origin.y) + 2.,
+        );
         self.cell_w = cell_w;
         let w = f32::from(bounds.size.width) - PAD * 2.;
         let h = f32::from(bounds.size.height) - 4.;
@@ -243,7 +322,9 @@ impl TerminalView {
         if (cols, lines) != (self.cols, self.lines) {
             self.cols = cols;
             self.lines = lines;
-            self.term.lock().resize(TermSize::new(cols as usize, lines as usize));
+            self.term
+                .lock()
+                .resize(TermSize::new(cols as usize, lines as usize));
             let ws = self.window_size();
             self.notifier.on_resize(ws);
             cx.notify();
@@ -254,7 +335,11 @@ impl TerminalView {
         let x = (f32::from(pos.x) - self.origin.0).max(0.);
         let y = (f32::from(pos.y) - self.origin.1).max(0.);
         let col = ((x / self.cell_w) as usize).min(self.cols.saturating_sub(1) as usize);
-        let side = if x - col as f32 * self.cell_w > self.cell_w / 2. { Side::Right } else { Side::Left };
+        let side = if x - col as f32 * self.cell_w > self.cell_w / 2. {
+            Side::Right
+        } else {
+            Side::Left
+        };
         let row = ((y / LINE_H) as i32).min(self.lines as i32 - 1);
         let offset = self.term.lock().grid().display_offset() as i32;
         (GridPoint::new(Line(row - offset), Column(col)), side)
@@ -276,7 +361,11 @@ impl TerminalView {
             return;
         }
         if m.shift && (key == "pageup" || key == "pagedown") {
-            self.term.lock().scroll_display(if key == "pageup" { Scroll::PageUp } else { Scroll::PageDown });
+            self.term.lock().scroll_display(if key == "pageup" {
+                Scroll::PageUp
+            } else {
+                Scroll::PageDown
+            });
             cx.notify();
             cx.stop_propagation();
             return;
@@ -324,13 +413,21 @@ impl TerminalView {
         let bg_default = resolve(colors, AnsiColor::Named(NamedColor::Background));
         for cell in content.display_iter {
             let row = (cell.point.line.0 + offset) as usize;
-            let Some((text, hl)) = rows.get_mut(row) else { continue };
+            let Some((text, hl)) = rows.get_mut(row) else {
+                continue;
+            };
             let flags = cell.flags;
-            if flags.contains(Flags::WIDE_CHAR_SPACER) || flags.contains(Flags::LEADING_WIDE_CHAR_SPACER) {
+            if flags.contains(Flags::WIDE_CHAR_SPACER)
+                || flags.contains(Flags::LEADING_WIDE_CHAR_SPACER)
+            {
                 continue;
             }
             let start = text.len();
-            text.push(if cell.c == '\0' || cell.c == '\t' { ' ' } else { cell.c });
+            text.push(if cell.c == '\0' || cell.c == '\t' {
+                ' '
+            } else {
+                cell.c
+            });
             if let Some(zw) = cell.zerowidth() {
                 text.extend(zw.iter());
             }
@@ -379,10 +476,17 @@ impl TerminalView {
                 style.font_style = Some(gpui::FontStyle::Italic);
             }
             if flags.intersects(Flags::ALL_UNDERLINES) {
-                style.underline = Some(UnderlineStyle { thickness: px(1.), color: None, wavy: flags.contains(Flags::UNDERCURL) });
+                style.underline = Some(UnderlineStyle {
+                    thickness: px(1.),
+                    color: None,
+                    wavy: flags.contains(Flags::UNDERCURL),
+                });
             }
             if flags.contains(Flags::STRIKEOUT) {
-                style.strikethrough = Some(gpui::StrikethroughStyle { thickness: px(1.), color: None });
+                style.strikethrough = Some(gpui::StrikethroughStyle {
+                    thickness: px(1.),
+                    color: None,
+                });
             }
             if style == HighlightStyle::default() {
                 continue;
@@ -416,16 +520,32 @@ fn key_bytes(ks: &gpui::Keystroke, app_cursor: bool) -> Option<Vec<u8>> {
         }
     };
     let tilde = |n: u8| -> Vec<u8> {
-        if modcode > 1 { format!("\x1b[{n};{modcode}~").into_bytes() } else { format!("\x1b[{n}~").into_bytes() }
+        if modcode > 1 {
+            format!("\x1b[{n};{modcode}~").into_bytes()
+        } else {
+            format!("\x1b[{n}~").into_bytes()
+        }
     };
     let seq = match key {
-        "enter" => if m.alt { b"\x1b\r".to_vec() } else { b"\r".to_vec() },
+        "enter" => {
+            if m.alt {
+                b"\x1b\r".to_vec()
+            } else {
+                b"\r".to_vec()
+            }
+        }
         "backspace" => match (m.control, m.alt) {
             (true, _) => vec![0x08],
             (_, true) => b"\x1b\x7f".to_vec(),
             _ => vec![0x7f],
         },
-        "tab" => if m.shift { b"\x1b[Z".to_vec() } else { b"\t".to_vec() },
+        "tab" => {
+            if m.shift {
+                b"\x1b[Z".to_vec()
+            } else {
+                b"\t".to_vec()
+            }
+        }
         "escape" => vec![0x1b],
         "up" => csi('A', app_cursor),
         "down" => csi('B', app_cursor),
@@ -452,7 +572,9 @@ fn key_bytes(ks: &gpui::Keystroke, app_cursor: bool) -> Option<Vec<u8>> {
         "space" if m.control => vec![0],
         _ if m.control && !m.platform => {
             let mut chars = key.chars();
-            let (Some(c), None) = (chars.next(), chars.next()) else { return None };
+            let (Some(c), None) = (chars.next(), chars.next()) else {
+                return None;
+            };
             let b = match c.to_ascii_lowercase() {
                 c @ 'a'..='z' => c as u8 - b'a' + 1,
                 '@' | '2' => 0,
@@ -465,16 +587,27 @@ fn key_bytes(ks: &gpui::Keystroke, app_cursor: bool) -> Option<Vec<u8>> {
                 '8' | '?' => 0x7f,
                 _ => return None,
             };
-            if m.alt { vec![0x1b, b] } else { vec![b] }
+            if m.alt {
+                vec![0x1b, b]
+            } else {
+                vec![b]
+            }
         }
         _ => {
             if m.platform {
                 return None;
             }
-            let text = ks.key_char.clone().or_else(|| (key == "space").then(|| " ".to_string()))?;
+            let text = ks
+                .key_char
+                .clone()
+                .or_else(|| (key == "space").then(|| " ".to_string()))?;
             if m.alt && ks.key_char.as_deref().map_or(true, |c| c.len() == 1) {
                 let mut v = vec![0x1b];
-                v.extend(if key.len() == 1 { key.as_bytes().to_vec() } else { text.into_bytes() });
+                v.extend(if key.len() == 1 {
+                    key.as_bytes().to_vec()
+                } else {
+                    text.into_bytes()
+                });
                 v
             } else {
                 text.into_bytes()
@@ -487,30 +620,42 @@ fn key_bytes(ks: &gpui::Keystroke, app_cursor: bool) -> Option<Vec<u8>> {
 /// xterm default palette (JetBrains-ish for the 16 base colours).
 fn palette(i: usize) -> Rgb {
     const BASE: [u32; 16] = [
-        0x1e1f22, 0xe06c75, 0x5fb865, 0xd6b656, 0x548af7, 0xb07fd9, 0x2aacb8, 0xbcbec4,
-        0x6f737a, 0xf28b94, 0x7fd486, 0xf2d272, 0x7ba7ff, 0xc9a2ec, 0x4ccad6, 0xffffff,
+        0x1e1f22, 0xe06c75, 0x5fb865, 0xd6b656, 0x548af7, 0xb07fd9, 0x2aacb8, 0xbcbec4, 0x6f737a,
+        0xf28b94, 0x7fd486, 0xf2d272, 0x7ba7ff, 0xc9a2ec, 0x4ccad6, 0xffffff,
     ];
-    let hex = |v: u32| Rgb { r: (v >> 16) as u8, g: (v >> 8) as u8, b: v as u8 };
+    let hex = |v: u32| Rgb {
+        r: (v >> 16) as u8,
+        g: (v >> 8) as u8,
+        b: v as u8,
+    };
     match i {
         0..=15 => hex(BASE[i]),
         16..=231 => {
             let i = i - 16;
             let step = |v: usize| if v == 0 { 0 } else { (v * 40 + 55) as u8 };
-            Rgb { r: step(i / 36), g: step(i / 6 % 6), b: step(i % 6) }
+            Rgb {
+                r: step(i / 36),
+                g: step(i / 6 % 6),
+                b: step(i % 6),
+            }
         }
         232..=255 => {
             let v = (8 + (i - 232) * 10) as u8;
             Rgb { r: v, g: v, b: v }
         }
-        256 => hex(0xdfe1e5),          // foreground
-        257 => hex(0x1e1f22),          // background
-        258 => hex(0xdfe1e5),          // cursor
+        256 => hex(0xdfe1e5), // foreground
+        257 => hex(0x1e1f22), // background
+        258 => hex(0xdfe1e5), // cursor
         259..=266 => {
             let c = palette(i - 259);
-            Rgb { r: (c.r as u16 * 2 / 3) as u8, g: (c.g as u16 * 2 / 3) as u8, b: (c.b as u16 * 2 / 3) as u8 }
+            Rgb {
+                r: (c.r as u16 * 2 / 3) as u8,
+                g: (c.g as u16 * 2 / 3) as u8,
+                b: (c.b as u16 * 2 / 3) as u8,
+            }
         }
-        267 => hex(0xffffff),          // bright foreground
-        _ => hex(0x9da0a8),            // dim foreground
+        267 => hex(0xffffff), // bright foreground
+        _ => hex(0x9da0a8),   // dim foreground
     }
 }
 
@@ -559,19 +704,24 @@ impl Render for TerminalView {
             .text_color(theme::text())
             .cursor_text()
             .on_key_down(cx.listener(|this, ev: &KeyDownEvent, _, cx| this.on_key(ev, cx)))
-            .on_scroll_wheel(cx.listener(|this, ev: &ScrollWheelEvent, _, cx| this.on_scroll(ev, cx)))
-            .on_mouse_down(MouseButton::Left, cx.listener(|this, ev: &MouseDownEvent, window, cx| {
-                window.focus(&this.focus);
-                let (p, side) = this.grid_point(ev.position);
-                let ty = match ev.click_count {
-                    2 => SelectionType::Semantic,
-                    3 => SelectionType::Lines,
-                    _ => SelectionType::Simple,
-                };
-                this.term.lock().selection = Some(Selection::new(ty, p, side));
-                this.selecting = true;
-                cx.notify();
-            }))
+            .on_scroll_wheel(
+                cx.listener(|this, ev: &ScrollWheelEvent, _, cx| this.on_scroll(ev, cx)),
+            )
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, ev: &MouseDownEvent, window, cx| {
+                    window.focus(&this.focus);
+                    let (p, side) = this.grid_point(ev.position);
+                    let ty = match ev.click_count {
+                        2 => SelectionType::Semantic,
+                        3 => SelectionType::Lines,
+                        _ => SelectionType::Simple,
+                    };
+                    this.term.lock().selection = Some(Selection::new(ty, p, side));
+                    this.selecting = true;
+                    cx.notify();
+                }),
+            )
             .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| {
                 if this.selecting && ev.pressed_button == Some(MouseButton::Left) {
                     let (p, side) = this.grid_point(ev.position);
@@ -581,34 +731,46 @@ impl Render for TerminalView {
                     cx.notify();
                 }
             }))
-            .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, cx| {
-                this.selecting = false;
-                let mut t = this.term.lock();
-                if t.selection.as_ref().is_some_and(|s| s.is_empty()) {
-                    t.selection = None;
-                }
-                drop(t);
-                cx.notify();
-            }))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    this.selecting = false;
+                    let mut t = this.term.lock();
+                    if t.selection.as_ref().is_some_and(|s| s.is_empty()) {
+                        t.selection = None;
+                    }
+                    drop(t);
+                    cx.notify();
+                }),
+            )
             // Right click: copy the selection if there is one, else paste.
-            .on_mouse_down(MouseButton::Right, cx.listener(|this, _, window, cx| {
-                window.focus(&this.focus);
-                if this.copy(cx) {
-                    this.term.lock().selection = None;
-                } else {
-                    this.paste(cx);
-                }
-                cx.notify();
-            }))
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(|this, _, window, cx| {
+                    window.focus(&this.focus);
+                    if this.copy(cx) {
+                        this.term.lock().selection = None;
+                    } else {
+                        this.paste(cx);
+                    }
+                    cx.notify();
+                }),
+            )
             .child(fit)
             .children(rows.into_iter().map(|(text, hl)| {
-                div().h(px(LINE_H)).whitespace_nowrap().child(StyledText::new(text).with_highlights(hl))
+                div()
+                    .h(px(LINE_H))
+                    .whitespace_nowrap()
+                    .child(StyledText::new(text).with_highlights(hl))
             }))
     }
 }
 
 impl Drop for TerminalView {
     fn drop(&mut self) {
-        let _ = self.notifier.0.send(alacritty_terminal::event_loop::Msg::Shutdown);
+        let _ = self
+            .notifier
+            .0
+            .send(alacritty_terminal::event_loop::Msg::Shutdown);
     }
 }

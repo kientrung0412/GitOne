@@ -98,7 +98,15 @@ impl ConflictDoc {
     pub fn unresolved(&self) -> usize {
         self.segments
             .iter()
-            .filter(|s| matches!(s, Segment::Conflict { resolution: Resolution::Unresolved, .. }))
+            .filter(|s| {
+                matches!(
+                    s,
+                    Segment::Conflict {
+                        resolution: Resolution::Unresolved,
+                        ..
+                    }
+                )
+            })
             .count()
     }
 
@@ -125,7 +133,13 @@ impl ConflictDoc {
     pub fn apply_non_conflicting(&mut self) -> usize {
         let mut n = 0;
         for s in &mut self.segments {
-            if let Segment::Conflict { ours, base, theirs, resolution } = s {
+            if let Segment::Conflict {
+                ours,
+                base,
+                theirs,
+                resolution,
+            } = s
+            {
                 if *resolution != Resolution::Unresolved {
                     continue;
                 }
@@ -161,7 +175,12 @@ impl ConflictDoc {
         for s in &self.segments {
             match s {
                 Segment::Common(l) => lines.extend(l.iter().cloned()),
-                Segment::Conflict { ours, theirs, resolution, .. } => {
+                Segment::Conflict {
+                    ours,
+                    theirs,
+                    resolution,
+                    ..
+                } => {
                     if *resolution == Resolution::Unresolved {
                         lines.push("<<<<<<< ours".into());
                         lines.extend(ours.iter().cloned());

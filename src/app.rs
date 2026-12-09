@@ -1,15 +1,15 @@
 //! The main window: state, data loading, git operations and window chrome.
 
 use std::collections::{HashMap, HashSet};
-use std::sync::{Arc, Mutex};
 use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use anyhow::Result;
 use gpui::{
     actions, anchored, deferred, div, prelude::*, px, AnyElement, App, ClipboardItem, Context,
-    Entity, FocusHandle, Focusable, KeyBinding, MouseButton, MouseDownEvent,
-    PathPromptOptions, Pixels, Point, Subscription, UniformListScrollHandle, Window,
+    Entity, FocusHandle, Focusable, KeyBinding, MouseButton, MouseDownEvent, PathPromptOptions,
+    Pixels, Point, Subscription, UniformListScrollHandle, Window,
 };
 
 use crate::conflict::ConflictDoc;
@@ -67,7 +67,11 @@ actions!(
 /// Every keyboard shortcut: (keys as shown, what it does, where it works).
 /// Shown by F1 and kept in step with `bind_keys`.
 pub const SHORTCUTS: &[(&str, &str, &str)] = &[
-    ("Ctrl+1 … Ctrl+8", "Log, Commit, Stash, Rebase, Merge, Conflicts, Branches, Settings", "Anywhere"),
+    (
+        "Ctrl+1 … Ctrl+8",
+        "Log, Commit, Stash, Rebase, Merge, Conflicts, Branches, Settings",
+        "Anywhere",
+    ),
     ("Ctrl+K", "Commit screen, cursor in the message", "Anywhere"),
     ("Ctrl+Shift+K", "Push", "Anywhere"),
     ("Ctrl+T", "Pull (update the current branch)", "Anywhere"),
@@ -76,15 +80,27 @@ pub const SHORTCUTS: &[(&str, &str, &str)] = &[
     ("Ctrl+B", "Branch popup", "Anywhere"),
     ("Ctrl+Shift+N", "New branch", "Anywhere"),
     ("Ctrl+Alt+S", "Stash local changes", "Anywhere"),
-    ("Ctrl+F", "Search commits / filter files / filter branches", "Anywhere"),
+    (
+        "Ctrl+F",
+        "Search commits / filter files / filter branches",
+        "Anywhere",
+    ),
     ("Ctrl+`", "Show or hide the terminal", "Anywhere"),
     ("Ctrl+O", "Open repository", "Anywhere"),
     ("F1 / Ctrl+/", "This list", "Anywhere"),
-    ("Esc", "Close menu or dialog; clear a multi-selection", "Anywhere"),
+    (
+        "Esc",
+        "Close menu or dialog; clear a multi-selection",
+        "Anywhere",
+    ),
     ("↑ ↓ / J K", "Previous / next commit", "Log"),
     ("Home / End", "First / last commit", "Log"),
     ("Shift+↑ ↓, Shift+click", "Select a range of commits", "Log"),
-    ("Ctrl+click", "Add or remove a commit from the selection", "Log"),
+    (
+        "Ctrl+click",
+        "Add or remove a commit from the selection",
+        "Log",
+    ),
     ("Ctrl+A", "Select all loaded commits", "Log"),
     ("Enter / Ctrl+D", "Show the commit's diff", "Log"),
     ("Ctrl+Shift+C", "Copy revision numbers", "Log"),
@@ -92,12 +108,32 @@ pub const SHORTCUTS: &[(&str, &str, &str)] = &[
     ("Delete", "Drop the selected commits", "Log"),
     ("↑ ↓", "Previous / next file", "Commit"),
     ("Space", "Check or uncheck the file", "Commit"),
-    ("Enter / Ctrl+D", "Open the file's diff in a window", "Commit"),
-    ("Delete / Ctrl+Alt+Z", "Rollback the checked files", "Commit"),
+    (
+        "Enter / Ctrl+D",
+        "Open the file's diff in a window",
+        "Commit",
+    ),
+    (
+        "Delete / Ctrl+Alt+Z",
+        "Rollback the checked files",
+        "Commit",
+    ),
     ("Ctrl+Enter", "Commit", "Commit message"),
-    ("Tab / Ctrl+Space", "Insert / show completions", "Commit message"),
-    ("Ctrl+F, F3, Shift+F3", "Find in the diff, next / previous match", "Diff"),
-    ("Double-click", "Edit a line (Enter saves, Esc cancels)", "Diff"),
+    (
+        "Tab / Ctrl+Space",
+        "Insert / show completions",
+        "Commit message",
+    ),
+    (
+        "Ctrl+F, F3, Shift+F3",
+        "Find in the diff, next / previous match",
+        "Diff",
+    ),
+    (
+        "Double-click",
+        "Edit a line (Enter saves, Esc cancels)",
+        "Diff",
+    ),
     ("Ctrl+Shift+C / V", "Copy / paste", "Terminal"),
 ];
 
@@ -323,13 +359,30 @@ fn start_log(repo: &Repo, filter: &LogFilter, key: String) -> Result<LogPage> {
     let mut builder = graph::GraphBuilder::new(filtered);
     let more = !stream.done;
     let graph = builder.push(&commits, more);
-    let feed = more.then(|| Arc::new(Mutex::new(LogFeed { stream, graph: builder })));
-    Ok(LogPage { key, feed, commits, graph, more, authors: repo.authors() })
+    let feed = more.then(|| {
+        Arc::new(Mutex::new(LogFeed {
+            stream,
+            graph: builder,
+        }))
+    });
+    Ok(LogPage {
+        key,
+        feed,
+        commits,
+        graph,
+        more,
+        authors: repo.authors(),
+    })
 }
 
 /// Read repository state. The log is only restarted when refs, HEAD or the filter
 /// changed (`log_key`), so refreshing after focus changes stays cheap on huge histories.
-fn load_snapshot(repo: &Repo, filter: &LogFilter, log_key: &str, force_log: bool) -> (Snapshot, Option<LogPage>) {
+fn load_snapshot(
+    repo: &Repo,
+    filter: &LogFilter,
+    log_key: &str,
+    force_log: bool,
+) -> (Snapshot, Option<LogPage>) {
     let mut s = Snapshot::default();
     s.head_branch = repo.head_branch();
     s.head_hash = repo.head_hash();
@@ -446,7 +499,14 @@ pub struct MenuItem {
 
 impl MenuItem {
     pub fn new(label: impl Into<String>, act: Act) -> Self {
-        MenuItem { label: label.into(), act: Some(act), danger: false, separator: false, hint: None, checked: false }
+        MenuItem {
+            label: label.into(),
+            act: Some(act),
+            danger: false,
+            separator: false,
+            hint: None,
+            checked: false,
+        }
     }
     pub fn danger(mut self) -> Self {
         self.danger = true;
@@ -461,10 +521,24 @@ impl MenuItem {
         self
     }
     pub fn sep() -> Self {
-        MenuItem { label: String::new(), act: None, danger: false, separator: true, hint: None, checked: false }
+        MenuItem {
+            label: String::new(),
+            act: None,
+            danger: false,
+            separator: true,
+            hint: None,
+            checked: false,
+        }
     }
     pub fn header(label: impl Into<String>) -> Self {
-        MenuItem { label: label.into(), act: None, danger: false, separator: false, hint: None, checked: false }
+        MenuItem {
+            label: label.into(),
+            act: None,
+            danger: false,
+            separator: false,
+            hint: None,
+            checked: false,
+        }
     }
 }
 
@@ -568,7 +642,13 @@ pub struct Layout {
 
 impl Default for Layout {
     fn default() -> Self {
-        Layout { commit_list_w: 320., commit_msg_h: 118., log_sidebar_w: 220., log_detail_w: 320., terminal_h: 280. }
+        Layout {
+            commit_list_w: 320.,
+            commit_msg_h: 118.,
+            log_sidebar_w: 220.,
+            log_detail_w: 320.,
+            terminal_h: 280.,
+        }
     }
 }
 
@@ -707,68 +787,111 @@ impl Workspace {
     pub fn new(path: Option<PathBuf>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let search = cx.new(|cx| TextInput::new(cx, "Text or hash", false).small());
         let commit_msg = cx.new(|cx| TextInput::new(cx, "Commit message", true).mono().rows(5));
-        let merge_msg = cx.new(|cx| TextInput::new(cx, "Merge commit message", true).mono().rows(4));
+        let merge_msg = cx.new(|cx| {
+            TextInput::new(cx, "Merge commit message", true)
+                .mono()
+                .rows(4)
+        });
         let branch_search = cx.new(|cx| TextInput::new(cx, "Search branches and actions", false));
         let branch_page_search = cx.new(|cx| TextInput::new(cx, "Filter branches", false).small());
         let commit_filter = cx.new(|cx| TextInput::new(cx, "Filter files", false).small());
 
         let mut subs = Vec::new();
         let commit_pane = cx.new(|cx| crate::views::diff_pane::DiffPane::new(true, cx));
-        subs.push(cx.subscribe(&commit_pane, |this: &mut Self, _, ev: &crate::views::diff_pane::DiffPaneEvent, cx| {
-            this.on_pane_event(ev, cx)
-        }));
-        subs.push(cx.subscribe_in(&search, window, |this: &mut Self, _, ev: &InputEvent, _w, cx| {
-            if let InputEvent::Changed = ev {
-                this.apply_search(cx);
-            }
-        }));
-        subs.push(cx.subscribe_in(&commit_msg, window, |this: &mut Self, _, ev: &InputEvent, window, cx| {
-            if let InputEvent::Submit = ev {
-                this.do_commit(false, window, cx);
-            }
-        }));
-        subs.push(cx.subscribe_in(&merge_msg, window, |this: &mut Self, _, ev: &InputEvent, _w, _cx| {
-            if let InputEvent::Changed = ev {
-                this.merge_msg_auto = false;
-            }
-        }));
-        subs.push(cx.subscribe_in(&branch_search, window, |this: &mut Self, _, ev: &InputEvent, window, cx| {
-            match ev {
-                InputEvent::Changed => {
-                    this.branch_sub = None;
-                    cx.notify();
+        subs.push(cx.subscribe(
+            &commit_pane,
+            |this: &mut Self, _, ev: &crate::views::diff_pane::DiffPaneEvent, cx| {
+                this.on_pane_event(ev, cx)
+            },
+        ));
+        subs.push(cx.subscribe_in(
+            &search,
+            window,
+            |this: &mut Self, _, ev: &InputEvent, _w, cx| {
+                if let InputEvent::Changed = ev {
+                    this.apply_search(cx);
                 }
-                InputEvent::Cancel => this.close_overlays(window, cx),
-                InputEvent::Submit => {
-                    // Enter checks out the first matching branch.
-                    let q = this.branch_search.read(cx).text().to_lowercase();
-                    let first = this
-                        .snap
-                        .branches
-                        .local
-                        .iter()
-                        .map(|b| (b.name.clone(), false))
-                        .chain(this.snap.branches.remote.iter().map(|b| (b.name.clone(), true)))
-                        .find(|(n, _)| n.to_lowercase().contains(&q));
-                    if let Some((name, remote)) = first {
-                        this.close_overlays(window, cx);
-                        let act = if remote { Act::CheckoutRemote(name) } else { Act::Checkout(name) };
-                        this.dispatch(act, window, cx);
+            },
+        ));
+        subs.push(cx.subscribe_in(
+            &commit_msg,
+            window,
+            |this: &mut Self, _, ev: &InputEvent, window, cx| {
+                if let InputEvent::Submit = ev {
+                    this.do_commit(false, window, cx);
+                }
+            },
+        ));
+        subs.push(cx.subscribe_in(
+            &merge_msg,
+            window,
+            |this: &mut Self, _, ev: &InputEvent, _w, _cx| {
+                if let InputEvent::Changed = ev {
+                    this.merge_msg_auto = false;
+                }
+            },
+        ));
+        subs.push(cx.subscribe_in(
+            &branch_search,
+            window,
+            |this: &mut Self, _, ev: &InputEvent, window, cx| {
+                match ev {
+                    InputEvent::Changed => {
+                        this.branch_sub = None;
+                        cx.notify();
+                    }
+                    InputEvent::Cancel => this.close_overlays(window, cx),
+                    InputEvent::Submit => {
+                        // Enter checks out the first matching branch.
+                        let q = this.branch_search.read(cx).text().to_lowercase();
+                        let first = this
+                            .snap
+                            .branches
+                            .local
+                            .iter()
+                            .map(|b| (b.name.clone(), false))
+                            .chain(
+                                this.snap
+                                    .branches
+                                    .remote
+                                    .iter()
+                                    .map(|b| (b.name.clone(), true)),
+                            )
+                            .find(|(n, _)| n.to_lowercase().contains(&q));
+                        if let Some((name, remote)) = first {
+                            this.close_overlays(window, cx);
+                            let act = if remote {
+                                Act::CheckoutRemote(name)
+                            } else {
+                                Act::Checkout(name)
+                            };
+                            this.dispatch(act, window, cx);
+                        }
                     }
                 }
-            }
-        }));
-        subs.push(cx.subscribe_in(&branch_page_search, window, |_this: &mut Self, _, _ev: &InputEvent, _w, cx| {
-            cx.notify();
-        }));
-        subs.push(cx.subscribe_in(&commit_filter, window, |_this: &mut Self, _, _ev: &InputEvent, _w, cx| {
-            cx.notify();
-        }));
-        subs.push(cx.observe_window_activation(window, |this: &mut Self, window, cx| {
-            if window.is_window_active() && this.modal.is_none() {
-                this.reload(cx);
-            }
-        }));
+            },
+        ));
+        subs.push(cx.subscribe_in(
+            &branch_page_search,
+            window,
+            |_this: &mut Self, _, _ev: &InputEvent, _w, cx| {
+                cx.notify();
+            },
+        ));
+        subs.push(cx.subscribe_in(
+            &commit_filter,
+            window,
+            |_this: &mut Self, _, _ev: &InputEvent, _w, cx| {
+                cx.notify();
+            },
+        ));
+        subs.push(
+            cx.observe_window_activation(window, |this: &mut Self, window, cx| {
+                if window.is_window_active() && this.modal.is_none() {
+                    this.reload(cx);
+                }
+            }),
+        );
 
         let mut ws = Workspace {
             focus: cx.focus_handle(),
@@ -816,7 +939,10 @@ impl Workspace {
             reinstate_index: false,
             rebase: None,
             merge_branch: None,
-            merge_opts: MergeOpts { no_ff: true, ..Default::default() },
+            merge_opts: MergeOpts {
+                no_ff: true,
+                ..Default::default()
+            },
             merge_msg,
             merge_preview: None,
             merge_msg_auto: true,
@@ -840,7 +966,9 @@ impl Workspace {
             terminal_sub: None,
         };
 
-        let start = path.or_else(|| ws.settings.recent.first().cloned()).or_else(|| std::env::current_dir().ok());
+        let start = path
+            .or_else(|| ws.settings.recent.first().cloned())
+            .or_else(|| std::env::current_dir().ok());
         if let Some(p) = start {
             ws.open_repo(p, window, cx, false);
         }
@@ -849,7 +977,13 @@ impl Workspace {
 
     // ------------------------------------------------------------- loading
 
-    pub fn open_repo(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>, report: bool) {
+    pub fn open_repo(
+        &mut self,
+        path: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        report: bool,
+    ) {
         match Repo::open(&path) {
             Ok(repo) => {
                 let root = repo.root.clone();
@@ -906,7 +1040,9 @@ impl Workspace {
     }
 
     fn reload_with(&mut self, force_log: bool, cx: &mut Context<Self>) {
-        let Some(repo) = self.repo.clone() else { return };
+        let Some(repo) = self.repo.clone() else {
+            return;
+        };
         self.load_generation += 1;
         let generation = self.load_generation;
         let filter = self.log_filter.clone();
@@ -935,7 +1071,9 @@ impl Workspace {
         if !self.log_more || self.log_fetching {
             return;
         }
-        let Some(feed) = self.log_feed.clone() else { return };
+        let Some(feed) = self.log_feed.clone() else {
+            return;
+        };
         self.log_fetching = true;
         cx.spawn(async move |this, cx| {
             let f2 = feed.clone();
@@ -952,7 +1090,11 @@ impl Workspace {
             this.update(cx, |this, cx| {
                 this.log_fetching = false;
                 // A newer log replaced this one meanwhile.
-                if !this.log_feed.as_ref().is_some_and(|f| Arc::ptr_eq(f, &feed)) {
+                if !this
+                    .log_feed
+                    .as_ref()
+                    .is_some_and(|f| Arc::ptr_eq(f, &feed))
+                {
                     return;
                 }
                 let start = this.snap.commits.len();
@@ -974,7 +1116,12 @@ impl Workspace {
         .detach();
     }
 
-    fn apply_snapshot(&mut self, mut snap: Snapshot, page: Option<LogPage>, cx: &mut Context<Self>) {
+    fn apply_snapshot(
+        &mut self,
+        mut snap: Snapshot,
+        page: Option<LogPage>,
+        cx: &mut Context<Self>,
+    ) {
         if let Some(err) = &snap.error {
             if self.snap.error.as_ref() != Some(err) {
                 self.show_toast(err.clone(), true, cx);
@@ -1012,7 +1159,11 @@ impl Workspace {
         if paths_changed || log_changed {
             self.refresh_completer(cx);
         }
-        if self.commit_file.as_ref().map_or(true, |p| !self.known_paths.contains(p)) {
+        if self
+            .commit_file
+            .as_ref()
+            .map_or(true, |p| !self.known_paths.contains(p))
+        {
             self.commit_file = self.snap.status.first().map(|f| f.path.clone());
         }
         self.load_commit_diff(cx);
@@ -1026,7 +1177,8 @@ impl Workspace {
         }
         if self.log_selected.len() > 1 {
             let commits = &self.snap.commits;
-            self.log_selected.retain(|h| commits.iter().any(|c| &c.hash == h));
+            self.log_selected
+                .retain(|h| commits.iter().any(|c| &c.hash == h));
         }
         if let Some(sel) = &self.log_sel {
             if self.log_selected.len() <= 1 {
@@ -1047,11 +1199,20 @@ impl Workspace {
         self.load_stash_detail();
 
         // conflicts
-        if self.conflict_sel.as_ref().map_or(true, |p| !self.snap.conflicts.contains(p)) {
+        if self
+            .conflict_sel
+            .as_ref()
+            .map_or(true, |p| !self.snap.conflicts.contains(p))
+        {
             self.conflict_sel = self.snap.conflicts.first().cloned();
             self.conflict_doc = None;
         }
-        if self.conflict_doc.as_ref().map(|d| Some(&d.path) != self.conflict_sel.as_ref()).unwrap_or(true) {
+        if self
+            .conflict_doc
+            .as_ref()
+            .map(|d| Some(&d.path) != self.conflict_sel.as_ref())
+            .unwrap_or(true)
+        {
             self.load_conflict_doc();
         }
 
@@ -1070,7 +1231,11 @@ impl Workspace {
 
         // rebase plan refers to old commits after HEAD moved; rebuild lazily.
         if let Some(plan) = &self.rebase {
-            let tip_matches = plan.rows.last().map(|r| Some(&r.commit.hash) == self.snap.head_hash.as_ref()).unwrap_or(true);
+            let tip_matches = plan
+                .rows
+                .last()
+                .map(|r| Some(&r.commit.hash) == self.snap.head_hash.as_ref())
+                .unwrap_or(true);
             if !tip_matches {
                 self.rebase = None;
             }
@@ -1078,7 +1243,10 @@ impl Workspace {
         if self.tab == Tab::Rebase && self.rebase.is_none() {
             self.build_default_rebase_plan(cx);
         }
-        if self.tab == Tab::Conflicts && self.snap.conflicts.is_empty() && self.snap.op() == OpState::None {
+        if self.tab == Tab::Conflicts
+            && self.snap.conflicts.is_empty()
+            && self.snap.op() == OpState::None
+        {
             // nothing to show; keep tab but view renders empty state
         }
         cx.notify();
@@ -1094,17 +1262,27 @@ impl Workspace {
         self.run_git_then(label, cx, f, |_, _, _| {});
     }
 
-    pub fn run_git_then<F, D>(&mut self, label: impl Into<String>, cx: &mut Context<Self>, f: F, done: D)
-    where
+    pub fn run_git_then<F, D>(
+        &mut self,
+        label: impl Into<String>,
+        cx: &mut Context<Self>,
+        f: F,
+        done: D,
+    ) where
         F: FnOnce(&Repo) -> Result<String> + Send + 'static,
         D: FnOnce(&mut Self, &Result<String>, &mut Context<Self>) + 'static,
     {
-        let Some(repo) = self.repo.clone() else { return };
+        let Some(repo) = self.repo.clone() else {
+            return;
+        };
         let label: String = label.into();
         self.busy = Some(label.clone());
         cx.notify();
         cx.spawn(async move |this, cx| {
-            let result = cx.background_executor().spawn(async move { f(&repo) }).await;
+            let result = cx
+                .background_executor()
+                .spawn(async move { f(&repo) })
+                .await;
             this.update(cx, |this, cx| {
                 this.busy = None;
                 match &result {
@@ -1141,7 +1319,14 @@ impl Workspace {
         self.dragging = Some((split, mouse, value));
     }
 
-    fn drag_to(&mut self, split: Split, start: f32, value: f32, pos: Point<Pixels>, cx: &mut Context<Self>) {
+    fn drag_to(
+        &mut self,
+        split: Split,
+        start: f32,
+        value: f32,
+        pos: Point<Pixels>,
+        cx: &mut Context<Self>,
+    ) {
         let (x, y) = (f32::from(pos.x), f32::from(pos.y));
         let l = &mut self.settings.layout;
         match split {
@@ -1160,21 +1345,41 @@ impl Workspace {
     }
 
     /// A thin divider with a wider invisible grab area.
-    pub fn splitter(&self, id: &'static str, split: Split, cx: &mut Context<Self>) -> impl IntoElement {
+    pub fn splitter(
+        &self,
+        id: &'static str,
+        split: Split,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let vertical = matches!(split, Split::CommitMsg | Split::Terminal);
         let active = self.dragging.map(|d| d.0) == Some(split);
         let hit = div()
             .id(id)
             .absolute()
-            .when(!vertical, |d| d.top_0().bottom_0().left(px(-3.)).w(px(7.)).cursor_col_resize())
-            .when(vertical, |d| d.left_0().right_0().top(px(-3.)).h(px(7.)).cursor_row_resize())
+            .when(!vertical, |d| {
+                d.top_0()
+                    .bottom_0()
+                    .left(px(-3.))
+                    .w(px(7.))
+                    .cursor_col_resize()
+            })
+            .when(vertical, |d| {
+                d.left_0()
+                    .right_0()
+                    .top(px(-3.))
+                    .h(px(7.))
+                    .cursor_row_resize()
+            })
             .hover(|s| s.bg(theme::accent()))
             .when(active, |d| d.bg(theme::accent()))
-            .on_mouse_down(MouseButton::Left, cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
-                cx.stop_propagation();
-                this.start_drag(split, ev.position);
-                cx.notify();
-            }));
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                    cx.stop_propagation();
+                    this.start_drag(split, ev.position);
+                    cx.notify();
+                }),
+            );
         div()
             .relative()
             .flex_none()
@@ -1186,7 +1391,13 @@ impl Workspace {
 
     /// Rollback the checked files (Commit screen), after confirmation.
     pub fn rollback_checked(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let paths: Vec<String> = self.snap.status.iter().filter(|f| self.commit_checked.contains(&f.path)).map(|f| f.path.clone()).collect();
+        let paths: Vec<String> = self
+            .snap
+            .status
+            .iter()
+            .filter(|f| self.commit_checked.contains(&f.path))
+            .map(|f| f.path.clone())
+            .collect();
         if paths.is_empty() {
             self.show_toast("No files are checked", false, cx);
             return;
@@ -1198,8 +1409,20 @@ impl Workspace {
 
     /// Commit message completion: changed files plus words from recent commits.
     fn refresh_completer(&mut self, cx: &mut Context<Self>) {
-        let paths: Vec<String> = self.snap.status.iter().take(5000).map(|f| f.path.clone()).collect();
-        let subjects: Vec<&str> = self.snap.commits.iter().take(3000).map(|c| c.subject.as_str()).collect();
+        let paths: Vec<String> = self
+            .snap
+            .status
+            .iter()
+            .take(5000)
+            .map(|f| f.path.clone())
+            .collect();
+        let subjects: Vec<&str> = self
+            .snap
+            .commits
+            .iter()
+            .take(3000)
+            .map(|c| c.subject.as_str())
+            .collect();
         let completer = Arc::new(crate::completion::Completer::new(&paths, &subjects));
         for input in [self.commit_msg.clone(), self.merge_msg.clone()] {
             let c = completer.clone();
@@ -1210,7 +1433,10 @@ impl Workspace {
     // ---------------------------------------------------------- terminal
 
     pub fn toggle_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let focused = self.terminal.as_ref().is_some_and(|t| t.focus_handle(cx).is_focused(window));
+        let focused = self
+            .terminal
+            .as_ref()
+            .is_some_and(|t| t.focus_handle(cx).is_focused(window));
         if self.terminal_open && focused {
             self.terminal_open = false;
             window.focus(&self.focus);
@@ -1231,12 +1457,15 @@ impl Workspace {
             match crate::views::terminal::TerminalView::spawn(&cwd) {
                 Ok(p) => {
                     let t = cx.new(|cx| crate::views::terminal::TerminalView::new(p, cx));
-                    self.terminal_sub = Some(cx.subscribe(&t, |this: &mut Self, _, _: &crate::views::terminal::TerminalEvent, cx| {
-                        this.terminal = None;
-                        this.terminal_sub = None;
-                        this.terminal_open = false;
-                        cx.notify();
-                    }));
+                    self.terminal_sub = Some(cx.subscribe(
+                        &t,
+                        |this: &mut Self, _, _: &crate::views::terminal::TerminalEvent, cx| {
+                            this.terminal = None;
+                            this.terminal_sub = None;
+                            this.terminal_open = false;
+                            cx.notify();
+                        },
+                    ));
                     self.terminal = Some(t);
                 }
                 Err(e) => {
@@ -1267,7 +1496,11 @@ impl Workspace {
         }
         let term = self.terminal.clone()?;
         let title = term.read(cx).title.clone();
-        let cwd = self.repo.as_ref().map(|r| r.root.display().to_string()).unwrap_or_default();
+        let cwd = self
+            .repo
+            .as_ref()
+            .map(|r| r.root.display().to_string())
+            .unwrap_or_default();
         Some(
             div()
                 .flex()
@@ -1299,23 +1532,20 @@ impl Workspace {
                                 .text_color(theme::text_faint())
                                 .child(if title.is_empty() { cwd } else { title }),
                         )
-                        .child(
-                            ui::link("term-new", "Restart")
-                                .on_click(cx.listener(|this, _, w, cx| {
-                                    this.terminal = None;
-                                    this.terminal_sub = None;
-                                    this.show_terminal(w, cx);
-                                    cx.notify();
-                                })),
-                        )
-                        .child(
-                            ui::link("term-hide", "Hide")
-                                .on_click(cx.listener(|this, _, w, cx| this.close_terminal(false, w, cx))),
-                        )
-                        .child(
-                            ui::link("term-kill", "Close")
-                                .on_click(cx.listener(|this, _, w, cx| this.close_terminal(true, w, cx))),
-                        ),
+                        .child(ui::link("term-new", "Restart").on_click(cx.listener(
+                            |this, _, w, cx| {
+                                this.terminal = None;
+                                this.terminal_sub = None;
+                                this.show_terminal(w, cx);
+                                cx.notify();
+                            },
+                        )))
+                        .child(ui::link("term-hide", "Hide").on_click(
+                            cx.listener(|this, _, w, cx| this.close_terminal(false, w, cx)),
+                        ))
+                        .child(ui::link("term-kill", "Close").on_click(
+                            cx.listener(|this, _, w, cx| this.close_terminal(true, w, cx)),
+                        )),
                 )
                 .child(div().flex_1().min_h_0().child(term))
                 .into_any_element(),
@@ -1324,7 +1554,11 @@ impl Workspace {
 
     // ---------------------------------------------------------- diff windows
 
-    fn on_pane_event(&mut self, ev: &crate::views::diff_pane::DiffPaneEvent, cx: &mut Context<Self>) {
+    fn on_pane_event(
+        &mut self,
+        ev: &crate::views::diff_pane::DiffPaneEvent,
+        cx: &mut Context<Self>,
+    ) {
         use crate::views::diff_pane::DiffPaneEvent;
         match ev {
             DiffPaneEvent::FileChanged => self.reload(cx),
@@ -1333,15 +1567,24 @@ impl Workspace {
     }
 
     /// Open a diff in its own resizable window.
-    pub fn open_diff_window(&mut self, source: crate::views::diff_pane::DiffSource, cx: &mut Context<Self>) {
+    pub fn open_diff_window(
+        &mut self,
+        source: crate::views::diff_pane::DiffSource,
+        cx: &mut Context<Self>,
+    ) {
         use crate::views::diff_pane::{DiffPane, DiffWindow};
-        let Some(repo) = self.repo.clone() else { return };
+        let Some(repo) = self.repo.clone() else {
+            return;
+        };
         let title = format!("{} — {} — GitOne", source.path(), repo.name());
         let bounds = gpui::Bounds::centered(None, gpui::size(px(1100.), px(760.)), cx);
         let opened = cx.open_window(
             gpui::WindowOptions {
                 window_bounds: Some(gpui::WindowBounds::Windowed(bounds)),
-                titlebar: Some(gpui::TitlebarOptions { title: Some(title.into()), ..Default::default() }),
+                titlebar: Some(gpui::TitlebarOptions {
+                    title: Some(title.into()),
+                    ..Default::default()
+                }),
                 window_min_size: Some(gpui::size(px(480.), px(300.))),
                 app_id: Some("gitone".into()),
                 focus: true,
@@ -1362,7 +1605,10 @@ impl Workspace {
         match opened {
             Ok(handle) => {
                 if let Ok(root) = handle.update(cx, |w, _, _| w.pane.clone()) {
-                    self._subs.push(cx.subscribe(&root, |this: &mut Self, _, ev, cx| this.on_pane_event(ev, cx)));
+                    self._subs
+                        .push(cx.subscribe(&root, |this: &mut Self, _, ev, cx| {
+                            this.on_pane_event(ev, cx)
+                        }));
                 }
             }
             Err(e) => self.show_toast(format!("Could not open a window: {e}"), true, cx),
@@ -1372,11 +1618,17 @@ impl Workspace {
     pub fn show_toast(&mut self, message: impl Into<String>, error: bool, cx: &mut Context<Self>) {
         self.toast_counter += 1;
         let id = self.toast_counter;
-        self.toast = Some(Toast { message: message.into(), error, id });
+        self.toast = Some(Toast {
+            message: message.into(),
+            error,
+            id,
+        });
         cx.notify();
         let delay = if error { 12 } else { 5 };
         cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(Duration::from_secs(delay)).await;
+            cx.background_executor()
+                .timer(Duration::from_secs(delay))
+                .await;
             this.update(cx, |this, cx| {
                 if this.toast.as_ref().map(|t| t.id) == Some(id) {
                     this.toast = None;
@@ -1415,8 +1667,17 @@ impl Workspace {
         cx.notify();
     }
 
-    pub fn open_menu(&mut self, position: Point<Pixels>, items: Vec<MenuItem>, cx: &mut Context<Self>) {
-        self.menu = Some(Menu { position, items, min_width: 200. });
+    pub fn open_menu(
+        &mut self,
+        position: Point<Pixels>,
+        items: Vec<MenuItem>,
+        cx: &mut Context<Self>,
+    ) {
+        self.menu = Some(Menu {
+            position,
+            items,
+            min_width: 200.,
+        });
         cx.notify();
     }
 
@@ -1440,11 +1701,15 @@ impl Workspace {
             i.select_all_text(cx);
         });
         window.focus(&input.focus_handle(cx));
-        self.modal_sub = Some(cx.subscribe_in(&input, window, |this: &mut Self, _, ev: &InputEvent, window, cx| match ev {
-            InputEvent::Submit => this.confirm_modal(window, cx),
-            InputEvent::Cancel => this.close_overlays(window, cx),
-            _ => {}
-        }));
+        self.modal_sub = Some(cx.subscribe_in(
+            &input,
+            window,
+            |this: &mut Self, _, ev: &InputEvent, window, cx| match ev {
+                InputEvent::Submit => this.confirm_modal(window, cx),
+                InputEvent::Cancel => this.close_overlays(window, cx),
+                _ => {}
+            },
+        ));
         self.modal = Some(Modal::Input {
             title: title.into(),
             message,
@@ -1492,14 +1757,32 @@ impl Workspace {
         self.menu = None;
         self.branch_popup = false;
         self.branch_sub = None;
-        self.modal = Some(Modal::Diff { title, files, selected, from, to, diff: None, unified: false });
+        self.modal = Some(Modal::Diff {
+            title,
+            files,
+            selected,
+            from,
+            to,
+            diff: None,
+            unified: false,
+        });
         self.load_modal_diff(cx);
     }
 
     pub fn load_modal_diff(&mut self, cx: &mut Context<Self>) {
-        let Some(repo) = self.repo.clone() else { return };
+        let Some(repo) = self.repo.clone() else {
+            return;
+        };
         let ignore_ws = self.ignore_ws;
-        if let Some(Modal::Diff { files, selected, from, to, diff, .. }) = &mut self.modal {
+        if let Some(Modal::Diff {
+            files,
+            selected,
+            from,
+            to,
+            diff,
+            ..
+        }) = &mut self.modal
+        {
             if let Some(f) = files.get(*selected) {
                 let text = if from == "<commit>" {
                     repo.commit_file_diff(to.as_deref().unwrap_or("HEAD"), &f.path, ignore_ws)
@@ -1516,11 +1799,18 @@ impl Workspace {
     }
 
     pub fn confirm_modal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(modal) = self.modal.take() else { return };
+        let Some(modal) = self.modal.take() else {
+            return;
+        };
         self.modal_sub = None;
         window.focus(&self.focus);
         match modal {
-            Modal::Input { input, purpose, flags, .. } => {
+            Modal::Input {
+                input,
+                purpose,
+                flags,
+                ..
+            } => {
                 let text = input.read(cx).text();
                 let flag = |i: usize| flags.get(i).map(|f| f.1).unwrap_or(false);
                 let value = text.trim().to_string();
@@ -1542,13 +1832,17 @@ impl Workspace {
                         if value.is_empty() || value == old {
                             return;
                         }
-                        self.run_git(format!("Rename {old}"), cx, move |r| r.run(["branch", "-m", &old, &value]));
+                        self.run_git(format!("Rename {old}"), cx, move |r| {
+                            r.run(["branch", "-m", &old, &value])
+                        });
                     }
                     InputPurpose::CheckoutRevision => {
                         if value.is_empty() {
                             return;
                         }
-                        self.run_git(format!("Checkout {value}"), cx, move |r| r.run(["checkout", &value]));
+                        self.run_git(format!("Checkout {value}"), cx, move |r| {
+                            r.run(["checkout", &value])
+                        });
                     }
                     InputPurpose::EditMessage { hash } => {
                         if value.is_empty() {
@@ -1569,7 +1863,9 @@ impl Workspace {
                         if value.is_empty() {
                             return;
                         }
-                        self.run_git(format!("Create tag {value}"), cx, move |r| r.run(["tag", &value, &at]));
+                        self.run_git(format!("Create tag {value}"), cx, move |r| {
+                            r.run(["tag", &value, &at])
+                        });
                     }
                     InputPurpose::PathFilter => {
                         self.log_filter.path = if value.is_empty() { None } else { Some(value) };
@@ -1579,13 +1875,20 @@ impl Workspace {
                     InputPurpose::Stash => {
                         let keep = flag(0);
                         let untracked = flag(1);
-                        self.run_git("Stash changes", cx, move |r| r.stash_push(&value, keep, untracked));
+                        self.run_git("Stash changes", cx, move |r| {
+                            r.stash_push(&value, keep, untracked)
+                        });
                     }
                     InputPurpose::ConfigValue { key } => {
-                        self.run_git_then(format!("Set {key}"), cx, move |r| r.config_set(&key, &value), |this, _, cx| {
-                            this.refresh_git_config(cx);
-                            this.fill_identity(cx);
-                        });
+                        self.run_git_then(
+                            format!("Set {key}"),
+                            cx,
+                            move |r| r.config_set(&key, &value),
+                            |this, _, cx| {
+                                this.refresh_git_config(cx);
+                                this.fill_identity(cx);
+                            },
+                        );
                     }
                     InputPurpose::NewConfig => {
                         let Some((key, v)) = value.split_once('=') else {
@@ -1593,9 +1896,12 @@ impl Workspace {
                             return;
                         };
                         let (key, v) = (key.trim().to_string(), v.trim().to_string());
-                        self.run_git_then(format!("Set {key}"), cx, move |r| r.config_set(&key, &v), |this, _, cx| {
-                            this.refresh_git_config(cx)
-                        });
+                        self.run_git_then(
+                            format!("Set {key}"),
+                            cx,
+                            move |r| r.config_set(&key, &v),
+                            |this, _, cx| this.refresh_git_config(cx),
+                        );
                     }
                     InputPurpose::RemoteUrl { name } => {
                         if value.is_empty() {
@@ -1646,20 +1952,27 @@ impl Workspace {
                 }
                 ConfirmPurpose::DeleteRemoteBranch(name) => {
                     self.run_git(format!("Delete {name}"), cx, move |r| {
-                        let (remote, branch) = name.split_once('/').unwrap_or(("origin", name.as_str()));
+                        let (remote, branch) =
+                            name.split_once('/').unwrap_or(("origin", name.as_str()));
                         r.run(["push", remote, "--delete", branch])
                     });
                 }
                 ConfirmPurpose::DeleteTag(name) => {
-                    self.run_git(format!("Delete tag {name}"), cx, move |r| r.run(["tag", "-d", &name]));
+                    self.run_git(format!("Delete tag {name}"), cx, move |r| {
+                        r.run(["tag", "-d", &name])
+                    });
                 }
                 ConfirmPurpose::DropStash(reference) => {
-                    self.run_git(format!("Drop {reference}"), cx, move |r| r.run(["stash", "drop", &reference]));
+                    self.run_git(format!("Drop {reference}"), cx, move |r| {
+                        r.run(["stash", "drop", &reference])
+                    });
                     self.stash_sel = self.stash_sel.saturating_sub(1);
                 }
                 ConfirmPurpose::DeleteShelf(i) => {
                     if let Some(e) = self.snap.shelves.get(i).cloned() {
-                        self.run_git("Delete shelf", cx, move |r| r.delete_shelf(&e).map(|_| String::new()));
+                        self.run_git("Delete shelf", cx, move |r| {
+                            r.delete_shelf(&e).map(|_| String::new())
+                        });
                         self.stash_sel = self.stash_sel.saturating_sub(1);
                     }
                 }
@@ -1671,7 +1984,9 @@ impl Workspace {
                         .filter(|f| paths.contains(&f.path))
                         .cloned()
                         .collect();
-                    self.run_git("Rollback", cx, move |r| r.discard(&files).map(|_| String::new()));
+                    self.run_git("Rollback", cx, move |r| {
+                        r.discard(&files).map(|_| String::new())
+                    });
                 }
                 ConfirmPurpose::DropCommits(hashes) => {
                     let n = hashes.len();
@@ -1684,17 +1999,29 @@ impl Workspace {
                     );
                 }
                 ConfirmPurpose::Reset(hash, mode) => {
-                    self.run_git(format!("Reset ({mode})"), cx, move |r| r.run(["reset", &format!("--{mode}"), &hash]));
+                    self.run_git(format!("Reset ({mode})"), cx, move |r| {
+                        r.run(["reset", &format!("--{mode}"), &hash])
+                    });
                 }
                 ConfirmPurpose::AbortOp => self.abort_operation(cx),
                 ConfirmPurpose::RemoveRemote(name) => {
-                    self.run_git_then(format!("Remove remote {name}"), cx, move |r| r.run(["remote", "remove", &name]), |this, _, cx| this.refresh_git_config(cx));
+                    self.run_git_then(
+                        format!("Remove remote {name}"),
+                        cx,
+                        move |r| r.run(["remote", "remove", &name]),
+                        |this, _, cx| this.refresh_git_config(cx),
+                    );
                 }
                 ConfirmPurpose::UnsetConfig(key) => {
-                    self.run_git_then(format!("Unset {key}"), cx, move |r| r.config_unset(&key), |this, _, cx| {
-                        this.refresh_git_config(cx);
-                        this.fill_identity(cx);
-                    });
+                    self.run_git_then(
+                        format!("Unset {key}"),
+                        cx,
+                        move |r| r.config_unset(&key),
+                        |this, _, cx| {
+                            this.refresh_git_config(cx);
+                            this.fill_identity(cx);
+                        },
+                    );
                 }
             },
             Modal::Diff { .. } | Modal::Shortcuts => {}
@@ -1719,12 +2046,18 @@ impl Workspace {
         let op = self.snap.op();
         let env = [("GIT_EDITOR", "true".to_string())];
         match op {
-            OpState::Merging => self.run_git("Commit merge", cx, move |r| r.run_env(["commit", "--no-edit"], &env)),
-            OpState::Rebasing => self.run_git("Continue rebase", cx, move |r| r.run_env(["rebase", "--continue"], &env)),
-            OpState::CherryPicking => {
-                self.run_git("Continue cherry-pick", cx, move |r| r.run_env(["cherry-pick", "--continue"], &env))
-            }
-            OpState::Reverting => self.run_git("Continue revert", cx, move |r| r.run_env(["revert", "--continue"], &env)),
+            OpState::Merging => self.run_git("Commit merge", cx, move |r| {
+                r.run_env(["commit", "--no-edit"], &env)
+            }),
+            OpState::Rebasing => self.run_git("Continue rebase", cx, move |r| {
+                r.run_env(["rebase", "--continue"], &env)
+            }),
+            OpState::CherryPicking => self.run_git("Continue cherry-pick", cx, move |r| {
+                r.run_env(["cherry-pick", "--continue"], &env)
+            }),
+            OpState::Reverting => self.run_git("Continue revert", cx, move |r| {
+                r.run_env(["revert", "--continue"], &env)
+            }),
             OpState::None => {}
         }
     }
@@ -1755,12 +2088,23 @@ impl Workspace {
     }
 
     pub fn do_pull(&mut self, cx: &mut Context<Self>) {
-        self.run_git_then("Pull", cx, |r| r.run(["pull", "--no-edit"]), Self::after_conflicting_op);
+        self.run_git_then(
+            "Pull",
+            cx,
+            |r| r.run(["pull", "--no-edit"]),
+            Self::after_conflicting_op,
+        );
     }
 
     pub fn do_push(&mut self, cx: &mut Context<Self>) {
         let has_upstream = self.snap.upstream.is_some();
-        let remote = self.snap.branches.remotes.first().cloned().unwrap_or_else(|| "origin".into());
+        let remote = self
+            .snap
+            .branches
+            .remotes
+            .first()
+            .cloned()
+            .unwrap_or_else(|| "origin".into());
         self.run_git("Push", cx, move |r| {
             if has_upstream {
                 r.run(["push"])
@@ -1792,9 +2136,19 @@ impl Workspace {
             return;
         }
         let has_upstream = self.snap.upstream.is_some();
-        let remote = self.snap.branches.remotes.first().cloned().unwrap_or_else(|| "origin".into());
+        let remote = self
+            .snap
+            .branches
+            .remotes
+            .first()
+            .cloned()
+            .unwrap_or_else(|| "origin".into());
         self.run_git_then(
-            if and_push { "Commit and push" } else { "Commit" },
+            if and_push {
+                "Commit and push"
+            } else {
+                "Commit"
+            },
             cx,
             move |r| {
                 let out = r.commit(&message, &paths, amend)?;
@@ -1830,7 +2184,9 @@ impl Workspace {
                 self.show_toast(format!("Copied {}", &h[..h.len().min(12)]), false, cx);
             }
             Act::CheckoutRevision(h) => {
-                self.run_git(format!("Checkout {}", &h[..h.len().min(7)]), cx, move |r| r.run(["checkout", "--detach", &h]))
+                self.run_git(format!("Checkout {}", &h[..h.len().min(7)]), cx, move |r| {
+                    r.run(["checkout", "--detach", &h])
+                })
             }
             Act::NewBranchAt(h) => self.open_input(
                 "New Branch",
@@ -1865,7 +2221,11 @@ impl Workspace {
                 Self::after_conflicting_op,
             ),
             Act::EditMessage(h) => {
-                let msg = self.repo.as_ref().and_then(|r| r.commit_message(&h).ok()).unwrap_or_default();
+                let msg = self
+                    .repo
+                    .as_ref()
+                    .and_then(|r| r.commit_message(&h).ok())
+                    .unwrap_or_default();
                 self.open_input(
                     "Edit Commit Message",
                     Some(format!(
@@ -1884,15 +2244,21 @@ impl Workspace {
                     let body: String = msg.splitn(2, '\n').nth(1).unwrap_or_default().to_string();
                     if !body.trim().is_empty() {
                         let input = input.clone();
-                        self.modal_sub = Some(cx.subscribe_in(&input, window, move |this: &mut Self, inp, ev: &InputEvent, window, cx| match ev {
-                            InputEvent::Submit => {
-                                let subject = inp.read(cx).text();
-                                inp.update(cx, |i, cx| i.set_text(format!("{subject}\n{body}"), cx));
-                                this.confirm_modal(window, cx);
-                            }
-                            InputEvent::Cancel => this.close_overlays(window, cx),
-                            _ => {}
-                        }));
+                        self.modal_sub = Some(cx.subscribe_in(
+                            &input,
+                            window,
+                            move |this: &mut Self, inp, ev: &InputEvent, window, cx| match ev {
+                                InputEvent::Submit => {
+                                    let subject = inp.read(cx).text();
+                                    inp.update(cx, |i, cx| {
+                                        i.set_text(format!("{subject}\n{body}"), cx)
+                                    });
+                                    this.confirm_modal(window, cx);
+                                }
+                                InputEvent::Cancel => this.close_overlays(window, cx),
+                                _ => {}
+                            },
+                        ));
                     }
                 }
             }
@@ -1932,7 +2298,12 @@ impl Workspace {
             Act::SquashCommits(hs) => {
                 let n = hs.len();
                 self.log_selected.clear();
-                self.run_git_then(format!("Squash {n} commits"), cx, move |r| r.squash_commits(&hs), Self::after_conflicting_op);
+                self.run_git_then(
+                    format!("Squash {n} commits"),
+                    cx,
+                    move |r| r.squash_commits(&hs),
+                    Self::after_conflicting_op,
+                );
             }
             Act::DropCommits(hs) => {
                 let n = hs.len();
@@ -1940,11 +2311,21 @@ impl Workspace {
                     .iter()
                     .take(8)
                     .map(|h| {
-                        let subject = self.snap.commits.iter().find(|c| &c.hash == h).map(|c| c.subject.clone()).unwrap_or_default();
+                        let subject = self
+                            .snap
+                            .commits
+                            .iter()
+                            .find(|c| &c.hash == h)
+                            .map(|c| c.subject.clone())
+                            .unwrap_or_default();
                         format!("\n  {}  {}", &h[..h.len().min(7)], subject)
                     })
                     .collect();
-                let more = if n > 8 { format!("\n  … and {} more", n - 8) } else { String::new() };
+                let more = if n > 8 {
+                    format!("\n  … and {} more", n - 8)
+                } else {
+                    String::new()
+                };
                 self.open_confirm(
                     if n == 1 { "Drop Commit".to_string() } else { format!("Drop {n} Commits") },
                     format!(
@@ -1966,7 +2347,11 @@ impl Workspace {
                 format!(
                     "Reset the current branch to {} using --{mode}.{}",
                     &h[..h.len().min(7)],
-                    if mode == "hard" { " Uncommitted changes will be lost." } else { "" }
+                    if mode == "hard" {
+                        " Uncommitted changes will be lost."
+                    } else {
+                        ""
+                    }
                 ),
                 "Reset",
                 mode == "hard",
@@ -1975,8 +2360,14 @@ impl Workspace {
                 cx,
             ),
             Act::ShowCommitDiff(h, file) => {
-                let files = self.repo.as_ref().and_then(|r| r.commit_files(&h).ok()).unwrap_or_default();
-                let sel = file.and_then(|f| files.iter().position(|x| x.path == f)).unwrap_or(0);
+                let files = self
+                    .repo
+                    .as_ref()
+                    .and_then(|r| r.commit_files(&h).ok())
+                    .unwrap_or_default();
+                let sel = file
+                    .and_then(|f| files.iter().position(|x| x.path == f))
+                    .unwrap_or(0);
                 let subject = self
                     .snap
                     .commits
@@ -1984,13 +2375,23 @@ impl Workspace {
                     .find(|c| c.hash == h)
                     .map(|c| c.subject.clone())
                     .unwrap_or_default();
-                self.open_diff_modal(format!("{} · {}", &h[..h.len().min(7)], subject), "<commit>".into(), Some(h), files, sel, cx);
+                self.open_diff_modal(
+                    format!("{} · {}", &h[..h.len().min(7)], subject),
+                    "<commit>".into(),
+                    Some(h),
+                    files,
+                    sel,
+                    cx,
+                );
             }
             Act::Checkout(b) => {
                 self.run_git(format!("Checkout {b}"), cx, move |r| r.run(["switch", &b]))
             }
             Act::CheckoutRemote(rb) => {
-                let local = rb.split_once('/').map(|x| x.1.to_string()).unwrap_or(rb.clone());
+                let local = rb
+                    .split_once('/')
+                    .map(|x| x.1.to_string())
+                    .unwrap_or(rb.clone());
                 let exists = self.snap.branches.local.iter().any(|b| b.name == local);
                 self.run_git(format!("Checkout {rb}"), cx, move |r| {
                     if exists {
@@ -2029,9 +2430,17 @@ impl Workspace {
                 self.reload(cx);
             }
             Act::DiffWithWorking(b) => {
-                let files = self.repo.as_ref().and_then(|r| r.diff_names(&b, None).ok()).unwrap_or_default();
+                let files = self
+                    .repo
+                    .as_ref()
+                    .and_then(|r| r.diff_names(&b, None).ok())
+                    .unwrap_or_default();
                 if files.is_empty() {
-                    self.show_toast(format!("No differences between {b} and the working tree."), false, cx);
+                    self.show_toast(
+                        format!("No differences between {b} and the working tree."),
+                        false,
+                        cx,
+                    );
                 } else {
                     self.open_diff_modal(format!("{b} ↔ working tree"), b, None, files, 0, cx);
                 }
@@ -2049,8 +2458,16 @@ impl Workspace {
                 self.load_merge_preview(cx);
             }
             Act::PushBranch(b) => {
-                let remote = self.snap.branches.remotes.first().cloned().unwrap_or_else(|| "origin".into());
-                self.run_git(format!("Push {b}"), cx, move |r| r.run(["push", "-u", &remote, &b]))
+                let remote = self
+                    .snap
+                    .branches
+                    .remotes
+                    .first()
+                    .cloned()
+                    .unwrap_or_else(|| "origin".into());
+                self.run_git(format!("Push {b}"), cx, move |r| {
+                    r.run(["push", "-u", &remote, &b])
+                })
             }
             Act::RenameBranch(b) => self.open_input(
                 "Rename Branch",
@@ -2066,7 +2483,10 @@ impl Workspace {
                 let merged = self
                     .repo
                     .as_ref()
-                    .and_then(|r| r.run(["branch", "--merged", "HEAD", "--format=%(refname:short)"]).ok())
+                    .and_then(|r| {
+                        r.run(["branch", "--merged", "HEAD", "--format=%(refname:short)"])
+                            .ok()
+                    })
                     .map(|s| s.lines().any(|l| l.trim() == b))
                     .unwrap_or(false);
                 self.open_confirm(
@@ -2074,7 +2494,9 @@ impl Workspace {
                     if merged {
                         format!("Delete local branch '{b}'?")
                     } else {
-                        format!("'{b}' is not fully merged. Delete it anyway? Its commits may be lost.")
+                        format!(
+                            "'{b}' is not fully merged. Delete it anyway? Its commits may be lost."
+                        )
                     },
                     "Delete",
                     true,
@@ -2102,11 +2524,23 @@ impl Workspace {
                 cx,
             ),
             Act::PushTag(t) => {
-                let remote = self.snap.branches.remotes.first().cloned().unwrap_or_else(|| "origin".into());
-                self.run_git(format!("Push tag {t}"), cx, move |r| r.run(["push", &remote, &format!("refs/tags/{t}")]))
+                let remote = self
+                    .snap
+                    .branches
+                    .remotes
+                    .first()
+                    .cloned()
+                    .unwrap_or_else(|| "origin".into());
+                self.run_git(format!("Push tag {t}"), cx, move |r| {
+                    r.run(["push", &remote, &format!("refs/tags/{t}")])
+                })
             }
             Act::PromptNewBranch => {
-                let from = self.snap.head_branch.clone().unwrap_or_else(|| "HEAD".into());
+                let from = self
+                    .snap
+                    .head_branch
+                    .clone()
+                    .unwrap_or_else(|| "HEAD".into());
                 self.dispatch(Act::NewBranchFrom(from), window, cx);
             }
             Act::PromptCheckoutRevision => self.open_input(
@@ -2162,7 +2596,10 @@ impl Workspace {
                 cx.spawn_in(window, async move |this, cx| {
                     if let Ok(Ok(Some(paths))) = rx.await {
                         if let Some(p) = paths.into_iter().next() {
-                            this.update_in(cx, |this, window, cx| this.open_repo(p, window, cx, true)).ok();
+                            this.update_in(cx, |this, window, cx| {
+                                this.open_repo(p, window, cx, true)
+                            })
+                            .ok();
                         }
                     }
                 })
@@ -2192,7 +2629,10 @@ impl Workspace {
                 let n = paths.len();
                 self.open_confirm(
                     "Rollback Changes",
-                    format!("Discard local changes in {n} file{}? This cannot be undone.", if n == 1 { "" } else { "s" }),
+                    format!(
+                        "Discard local changes in {n} file{}? This cannot be undone.",
+                        if n == 1 { "" } else { "s" }
+                    ),
                     "Rollback",
                     true,
                     ConfirmPurpose::Discard(paths),
@@ -2201,14 +2641,24 @@ impl Workspace {
                 );
             }
             Act::PromptStash => {
-                let msg = self.commit_msg.read(cx).text().lines().next().unwrap_or_default().to_string();
+                let msg = self
+                    .commit_msg
+                    .read(cx)
+                    .text()
+                    .lines()
+                    .next()
+                    .unwrap_or_default()
+                    .to_string();
                 self.open_input(
                     "Stash Changes",
                     Some(format!("Put local changes on {current} aside.")),
                     &msg,
                     "Stash",
                     InputPurpose::Stash,
-                    vec![("Keep index".into(), false), ("Include untracked files".into(), true)],
+                    vec![
+                        ("Keep index".into(), false),
+                        ("Include untracked files".into(), true),
+                    ],
                     window,
                     cx,
                 );
@@ -2238,11 +2688,25 @@ impl Workspace {
                     .filter(|f| self.commit_checked.contains(&f.path))
                     .cloned()
                     .collect();
-                let n = if files.is_empty() { self.snap.status.len() } else { files.len() };
-                let msg = self.commit_msg.read(cx).text().lines().next().unwrap_or_default().to_string();
+                let n = if files.is_empty() {
+                    self.snap.status.len()
+                } else {
+                    files.len()
+                };
+                let msg = self
+                    .commit_msg
+                    .read(cx)
+                    .text()
+                    .lines()
+                    .next()
+                    .unwrap_or_default()
+                    .to_string();
                 self.open_input(
                     "Shelve Changes",
-                    Some(format!("Save {n} file{} as a temporary commit (patch) and revert them.", if n == 1 { "" } else { "s" })),
+                    Some(format!(
+                        "Save {n} file{} as a temporary commit (patch) and revert them.",
+                        if n == 1 { "" } else { "s" }
+                    )),
                     &msg,
                     "Shelve",
                     InputPurpose::Shelve { files },
@@ -2267,8 +2731,14 @@ impl Workspace {
             MenuItem::new("Cherry-Pick", Act::CherryPick(h.clone())),
             MenuItem::new("Revert Commit", Act::Revert(h.clone())),
             MenuItem::new("Edit Commit Message…", Act::EditMessage(h.clone())),
-            MenuItem::new("Interactively Rebase from Here…", Act::RebaseFrom(h.clone())).hint("Squash, fixup, drop"),
-            MenuItem::new("Drop Commit…", Act::DropCommits(vec![h.clone()])).danger().hint("Del"),
+            MenuItem::new(
+                "Interactively Rebase from Here…",
+                Act::RebaseFrom(h.clone()),
+            )
+            .hint("Squash, fixup, drop"),
+            MenuItem::new("Drop Commit…", Act::DropCommits(vec![h.clone()]))
+                .danger()
+                .hint("Del"),
             MenuItem::sep(),
             MenuItem::new("Checkout Revision", Act::CheckoutRevision(h.clone())),
             MenuItem::new("New Branch…", Act::NewBranchAt(h.clone())),
@@ -2276,9 +2746,21 @@ impl Workspace {
         ];
         if !is_head {
             items.push(MenuItem::sep());
-            items.push(MenuItem::new("Reset Current Branch to Here (soft)", Act::ResetTo(h.clone(), "soft")));
-            items.push(MenuItem::new("Reset Current Branch to Here (mixed)", Act::ResetTo(h.clone(), "mixed")));
-            items.push(MenuItem::new("Reset Current Branch to Here (hard)", Act::ResetTo(h, "hard")).danger());
+            items.push(MenuItem::new(
+                "Reset Current Branch to Here (soft)",
+                Act::ResetTo(h.clone(), "soft"),
+            ));
+            items.push(MenuItem::new(
+                "Reset Current Branch to Here (mixed)",
+                Act::ResetTo(h.clone(), "mixed"),
+            ));
+            items.push(
+                MenuItem::new(
+                    "Reset Current Branch to Here (hard)",
+                    Act::ResetTo(h, "hard"),
+                )
+                .danger(),
+            );
         }
         items
     }
@@ -2288,7 +2770,12 @@ impl Workspace {
         if self.log_selected.len() <= 1 {
             return self.log_sel.iter().cloned().collect();
         }
-        self.snap.commits.iter().filter(|c| self.log_selected.contains(&c.hash)).map(|c| c.hash.clone()).collect()
+        self.snap
+            .commits
+            .iter()
+            .filter(|c| self.log_selected.contains(&c.hash))
+            .map(|c| c.hash.clone())
+            .collect()
     }
 
     pub fn multi_commit_menu_items(&self, hashes: Vec<String>) -> Vec<MenuItem> {
@@ -2296,14 +2783,27 @@ impl Workspace {
         let oldest = hashes.last().cloned().unwrap_or_default();
         vec![
             MenuItem::header(format!("{n} commits selected")),
-            MenuItem::new("Copy Revision Numbers", Act::CopyHashes(hashes.clone())).hint("Ctrl+Shift+C"),
+            MenuItem::new("Copy Revision Numbers", Act::CopyHashes(hashes.clone()))
+                .hint("Ctrl+Shift+C"),
             MenuItem::sep(),
-            MenuItem::new(format!("Cherry-Pick {n} Commits"), Act::CherryPickMany(hashes.clone())),
-            MenuItem::new(format!("Revert {n} Commits"), Act::RevertMany(hashes.clone())),
-            MenuItem::new(format!("Squash {n} Commits"), Act::SquashCommits(hashes.clone())).hint("Ctrl+Shift+S"),
+            MenuItem::new(
+                format!("Cherry-Pick {n} Commits"),
+                Act::CherryPickMany(hashes.clone()),
+            ),
+            MenuItem::new(
+                format!("Revert {n} Commits"),
+                Act::RevertMany(hashes.clone()),
+            ),
+            MenuItem::new(
+                format!("Squash {n} Commits"),
+                Act::SquashCommits(hashes.clone()),
+            )
+            .hint("Ctrl+Shift+S"),
             MenuItem::new("Interactively Rebase from Oldest…", Act::RebaseFrom(oldest)),
             MenuItem::sep(),
-            MenuItem::new(format!("Drop {n} Commits…"), Act::DropCommits(hashes)).danger().hint("Del"),
+            MenuItem::new(format!("Drop {n} Commits…"), Act::DropCommits(hashes))
+                .danger()
+                .hint("Del"),
         ]
     }
 
@@ -2313,21 +2813,52 @@ impl Workspace {
         let is_current = !remote && self.snap.head_branch.as_deref() == Some(name);
         let mut items = Vec::new();
         if !is_current {
-            items.push(MenuItem::new("Checkout", if remote { Act::CheckoutRemote(n.clone()) } else { Act::Checkout(n.clone()) }));
+            items.push(MenuItem::new(
+                "Checkout",
+                if remote {
+                    Act::CheckoutRemote(n.clone())
+                } else {
+                    Act::Checkout(n.clone())
+                },
+            ));
         }
-        items.push(MenuItem::new(format!("New Branch from ‘{name}’…"), Act::NewBranchFrom(n.clone())));
+        items.push(MenuItem::new(
+            format!("New Branch from ‘{name}’…"),
+            Act::NewBranchFrom(n.clone()),
+        ));
         if !is_current && !remote {
-            items.push(MenuItem::new(format!("Checkout and Rebase onto ‘{cur}’"), Act::CheckoutAndRebase(n.clone())));
+            items.push(MenuItem::new(
+                format!("Checkout and Rebase onto ‘{cur}’"),
+                Act::CheckoutAndRebase(n.clone()),
+            ));
         }
         items.push(MenuItem::sep());
         if !is_current {
-            items.push(MenuItem::new(format!("Compare with ‘{cur}’"), Act::Compare(n.clone())));
+            items.push(MenuItem::new(
+                format!("Compare with ‘{cur}’"),
+                Act::Compare(n.clone()),
+            ));
         }
-        items.push(MenuItem::new("Show Diff with Working Tree", Act::DiffWithWorking(n.clone())));
+        items.push(MenuItem::new(
+            "Show Diff with Working Tree",
+            Act::DiffWithWorking(n.clone()),
+        ));
         if !is_current {
             items.push(MenuItem::sep());
-            items.push(MenuItem::new(format!("Rebase ‘{cur}’ onto ‘{name}’"), Act::RebaseCurrentOnto(n.clone())).hint("→"));
-            items.push(MenuItem::new(format!("Merge ‘{name}’ into ‘{cur}’"), Act::MergeIntoCurrent(n.clone())).hint("→"));
+            items.push(
+                MenuItem::new(
+                    format!("Rebase ‘{cur}’ onto ‘{name}’"),
+                    Act::RebaseCurrentOnto(n.clone()),
+                )
+                .hint("→"),
+            );
+            items.push(
+                MenuItem::new(
+                    format!("Merge ‘{name}’ into ‘{cur}’"),
+                    Act::MergeIntoCurrent(n.clone()),
+                )
+                .hint("→"),
+            );
         }
         items.push(MenuItem::sep());
         if remote {
@@ -2346,7 +2877,10 @@ impl Workspace {
         vec![
             MenuItem::new("Checkout", Act::CheckoutRevision(tag.to_string())),
             MenuItem::new("New Branch from Tag…", Act::NewBranchFrom(tag.to_string())),
-            MenuItem::new(format!("Merge ‘{tag}’ into ‘{}’", self.snap.current()), Act::MergeIntoCurrent(tag.to_string())),
+            MenuItem::new(
+                format!("Merge ‘{tag}’ into ‘{}’", self.snap.current()),
+                Act::MergeIntoCurrent(tag.to_string()),
+            ),
             MenuItem::sep(),
             MenuItem::new("Push Tag", Act::PushTag(tag.to_string())),
             MenuItem::new("Delete Tag", Act::DeleteTag(tag.to_string())).danger(),
@@ -2356,10 +2890,22 @@ impl Workspace {
     // ------------------------------------------------------------ chrome
 
     fn render_top_bar(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let repo_name = self.repo.as_ref().map(|r| r.name()).unwrap_or_else(|| "Open repository".into());
+        let repo_name = self
+            .repo
+            .as_ref()
+            .map(|r| r.name())
+            .unwrap_or_else(|| "Open repository".into());
         let op = self.snap.op();
         let branch_label = if op != OpState::None {
-            format!("{} · {}", self.snap.head_branch.clone().or(self.snap.rebase_head.clone()).unwrap_or_else(|| "HEAD".into()), op.label())
+            format!(
+                "{} · {}",
+                self.snap
+                    .head_branch
+                    .clone()
+                    .or(self.snap.rebase_head.clone())
+                    .unwrap_or_else(|| "HEAD".into()),
+                op.label()
+            )
         } else {
             self.snap.current()
         };
@@ -2367,7 +2913,12 @@ impl Workspace {
         let stashes = self.snap.stashes.len() + self.snap.shelves.len();
         let conflicts = self.snap.conflicts.len();
 
-        let tab = |this: &Self, id: &'static str, label: &'static str, t: Tab, badge: Option<(usize, gpui::Hsla)>, cx: &mut Context<Self>| {
+        let tab = |this: &Self,
+                   id: &'static str,
+                   label: &'static str,
+                   t: Tab,
+                   badge: Option<(usize, gpui::Hsla)>,
+                   cx: &mut Context<Self>| {
             let active = this.tab == t;
             div()
                 .id(id)
@@ -2378,11 +2929,19 @@ impl Workspace {
                 .py(px(6.))
                 .rounded(px(6.))
                 .cursor_pointer()
-                .text_color(if active { theme::white() } else { theme::text_muted() })
+                .text_color(if active {
+                    theme::white()
+                } else {
+                    theme::text_muted()
+                })
                 .when(active, |d| d.bg(theme::active_tab()))
-                .when(!active, |d| d.hover(|s| s.bg(theme::hover()).text_color(theme::text())))
+                .when(!active, |d| {
+                    d.hover(|s| s.bg(theme::hover()).text_color(theme::text()))
+                })
                 .child(label)
-                .when_some(badge.filter(|b| b.0 > 0), |d, (n, c)| d.child(ui::count_badge(n, c)))
+                .when_some(badge.filter(|b| b.0 > 0), |d, (n, c)| {
+                    d.child(ui::count_badge(n, c))
+                })
                 .on_click(cx.listener(move |this, _, window, cx| this.switch_tab(t, window, cx)))
         };
 
@@ -2435,18 +2994,30 @@ impl Workspace {
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(|this, ev: &MouseDownEvent, _w, cx| {
-                            let mut items: Vec<MenuItem> = vec![MenuItem::header("RECENT REPOSITORIES")];
+                            let mut items: Vec<MenuItem> =
+                                vec![MenuItem::header("RECENT REPOSITORIES")];
                             for p in this.settings.recent.iter().take(10) {
-                                let name = p.file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
-                                let current = this.repo.as_ref().map(|r| &r.root == p).unwrap_or(false);
+                                let name = p
+                                    .file_name()
+                                    .map(|s| s.to_string_lossy().to_string())
+                                    .unwrap_or_default();
+                                let current =
+                                    this.repo.as_ref().map(|r| &r.root == p).unwrap_or(false);
                                 items.push(
                                     MenuItem::new(name, Act::OpenRepo(p.clone()))
-                                        .hint(p.parent().map(|x| x.display().to_string()).unwrap_or_default())
+                                        .hint(
+                                            p.parent()
+                                                .map(|x| x.display().to_string())
+                                                .unwrap_or_default(),
+                                        )
                                         .checked(current),
                                 );
                             }
                             items.push(MenuItem::sep());
-                            items.push(MenuItem::new("Open Repository…", Act::OpenRepoPicker).hint("Ctrl+O"));
+                            items.push(
+                                MenuItem::new("Open Repository…", Act::OpenRepoPicker)
+                                    .hint("Ctrl+O"),
+                            );
                             let pos = Point::new(ev.position.x - px(60.), px(40.));
                             this.open_menu(pos, items, cx);
                             cx.stop_propagation();
@@ -2473,7 +3044,15 @@ impl Workspace {
                     .when(self.branch_popup, |d| d.bg(theme::selected()))
                     .cursor_pointer()
                     .hover(|s| s.bg(theme::hover()))
-                    .child(ui::icon("icons/branch.svg", 14., if op != OpState::None { theme::orange() } else { theme::green() }))
+                    .child(ui::icon(
+                        "icons/branch.svg",
+                        14.,
+                        if op != OpState::None {
+                            theme::orange()
+                        } else {
+                            theme::green()
+                        },
+                    ))
                     .child(branch_label)
                     .child(ui::icon("icons/chevron-down.svg", 10., theme::text()))
                     .on_mouse_down(
@@ -2499,13 +3078,48 @@ impl Workspace {
                     .gap(px(2.))
                     .ml(px(8.))
                     .child(tab(self, "tab-log", "Log", Tab::Log, None, cx))
-                    .child(tab(self, "tab-commit", "Commit", Tab::Commit, Some((changes, theme::accent())), cx))
-                    .child(tab(self, "tab-stash", "Stash", Tab::Stash, Some((stashes, theme::badge_grey())), cx))
+                    .child(tab(
+                        self,
+                        "tab-commit",
+                        "Commit",
+                        Tab::Commit,
+                        Some((changes, theme::accent())),
+                        cx,
+                    ))
+                    .child(tab(
+                        self,
+                        "tab-stash",
+                        "Stash",
+                        Tab::Stash,
+                        Some((stashes, theme::badge_grey())),
+                        cx,
+                    ))
                     .child(tab(self, "tab-rebase", "Rebase", Tab::Rebase, None, cx))
                     .child(tab(self, "tab-merge", "Merge", Tab::Merge, None, cx))
-                    .child(tab(self, "tab-conflicts", "Conflicts", Tab::Conflicts, Some((conflicts, theme::orange_dark())), cx))
-                    .child(tab(self, "tab-branches", "Branches", Tab::Branches, None, cx))
-                    .child(tab(self, "tab-settings", "Settings", Tab::Settings, None, cx)),
+                    .child(tab(
+                        self,
+                        "tab-conflicts",
+                        "Conflicts",
+                        Tab::Conflicts,
+                        Some((conflicts, theme::orange_dark())),
+                        cx,
+                    ))
+                    .child(tab(
+                        self,
+                        "tab-branches",
+                        "Branches",
+                        Tab::Branches,
+                        None,
+                        cx,
+                    ))
+                    .child(tab(
+                        self,
+                        "tab-settings",
+                        "Settings",
+                        Tab::Settings,
+                        None,
+                        cx,
+                    )),
             )
             .child(div().flex_1())
             .child(
@@ -2530,12 +3144,34 @@ impl Workspace {
                             .on_click(cx.listener(|this, _, _, cx| this.do_fetch(cx))),
                     )
                     .child(
-                        ui::button("pull", format!("Pull{}", if pull_n > 0 { format!(" {pull_n}") } else { String::new() }), Btn::Default)
-                            .on_click(cx.listener(|this, _, _, cx| this.do_pull(cx))),
+                        ui::button(
+                            "pull",
+                            format!(
+                                "Pull{}",
+                                if pull_n > 0 {
+                                    format!(" {pull_n}")
+                                } else {
+                                    String::new()
+                                }
+                            ),
+                            Btn::Default,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| this.do_pull(cx))),
                     )
                     .child(
-                        ui::button("push", format!("Push{}", if push_n > 0 { format!(" {push_n}") } else { String::new() }), Btn::Primary)
-                            .on_click(cx.listener(|this, _, _, cx| this.do_push(cx))),
+                        ui::button(
+                            "push",
+                            format!(
+                                "Push{}",
+                                if push_n > 0 {
+                                    format!(" {push_n}")
+                                } else {
+                                    String::new()
+                                }
+                            ),
+                            Btn::Primary,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| this.do_push(cx))),
                     ),
             )
     }
@@ -2548,12 +3184,26 @@ impl Workspace {
         } else {
             match self.tab {
                 Tab::Commit => {
-                    let tracked = self.snap.status.iter().filter(|f| f.status != FileStatus::Untracked).count();
+                    let tracked = self
+                        .snap
+                        .status
+                        .iter()
+                        .filter(|f| f.status != FileStatus::Untracked)
+                        .count();
                     let un = self.snap.status.len() - tracked;
-                    format!("{tracked} modified file{}, {un} unversioned", if tracked == 1 { "" } else { "s" })
+                    format!(
+                        "{tracked} modified file{}, {un} unversioned",
+                        if tracked == 1 { "" } else { "s" }
+                    )
                 }
-                Tab::Stash => format!("{} local changes on {}", self.snap.status.len(), self.snap.current()),
-                Tab::Log if self.log_selected.len() > 1 => format!("{} commits selected", self.log_selected.len()),
+                Tab::Stash => format!(
+                    "{} local changes on {}",
+                    self.snap.status.len(),
+                    self.snap.current()
+                ),
+                Tab::Log if self.log_selected.len() > 1 => {
+                    format!("{} commits selected", self.log_selected.len())
+                }
                 _ => match &self.last_fetch {
                     Some(t) => format!("✓ Fetched at {t}"),
                     None if self.log_more => format!("{}+ commits loaded", self.snap.commits.len()),
@@ -2562,7 +3212,12 @@ impl Workspace {
             }
         };
         let track = if self.snap.upstream.is_some() {
-            format!("{} ↑{} ↓{}", self.snap.current(), self.snap.ahead, self.snap.behind)
+            format!(
+                "{} ↑{} ↓{}",
+                self.snap.current(),
+                self.snap.ahead,
+                self.snap.behind
+            )
         } else {
             self.snap.current()
         };
@@ -2583,7 +3238,9 @@ impl Workspace {
             .child(left)
             .child(track)
             .child(div().flex_1())
-            .when_some(self.repo.as_ref(), |d, r| d.child(r.root.display().to_string()))
+            .when_some(self.repo.as_ref(), |d, r| {
+                d.child(r.root.display().to_string())
+            })
             .child(
                 div()
                     .id("toggle-terminal")
@@ -2595,7 +3252,15 @@ impl Workspace {
                     .cursor_pointer()
                     .hover(|s| s.bg(theme::hover()).text_color(theme::text()))
                     .when(self.terminal_open, |d| d.text_color(theme::text()))
-                    .child(ui::icon("icons/terminal.svg", 12., if self.terminal_open { theme::text() } else { theme::text_muted() }))
+                    .child(ui::icon(
+                        "icons/terminal.svg",
+                        12.,
+                        if self.terminal_open {
+                            theme::text()
+                        } else {
+                            theme::text_muted()
+                        },
+                    ))
                     .child("Terminal")
                     .on_click(cx.listener(|this, _, w, cx| this.toggle_terminal(w, cx))),
             )
@@ -2639,15 +3304,27 @@ impl Workspace {
                         .py(px(10.))
                         .rounded(px(8.))
                         .border_1()
-                        .border_color(if t.error { theme::red() } else { theme::border_strong() })
-                        .bg(if t.error { theme::error_bg() } else { theme::panel() })
+                        .border_color(if t.error {
+                            theme::red()
+                        } else {
+                            theme::border_strong()
+                        })
+                        .bg(if t.error {
+                            theme::error_bg()
+                        } else {
+                            theme::panel()
+                        })
                         .shadow_lg()
                         .text_size(px(12.5))
                         .cursor_pointer()
                         .children(lines.into_iter().enumerate().map(|(i, l)| {
                             div()
                                 .when(i == 0, |d| d.font_weight(gpui::FontWeight::MEDIUM))
-                                .when(i > 0, |d| d.font_family(theme::MONO_FONT).text_size(px(11.5)).text_color(theme::text_muted()))
+                                .when(i > 0, |d| {
+                                    d.font_family(theme::MONO_FONT)
+                                        .text_size(px(11.5))
+                                        .text_color(theme::text_muted())
+                                })
                                 .child(l)
                         }))
                         .on_click(cx.listener(|this, _, _, cx| {
@@ -2662,7 +3339,14 @@ impl Workspace {
     fn render_modal(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let modal = self.modal.as_ref()?;
         let body: AnyElement = match modal {
-            Modal::Input { title, message, input, confirm, flags, .. } => {
+            Modal::Input {
+                title,
+                message,
+                input,
+                confirm,
+                flags,
+                ..
+            } => {
                 let flags = flags.clone();
                 div()
                     .w(px(460.))
@@ -2670,8 +3354,15 @@ impl Workspace {
                     .flex_col()
                     .gap(px(12.))
                     .p(px(20.))
-                    .child(div().text_size(px(16.)).font_weight(gpui::FontWeight::SEMIBOLD).child(title.clone()))
-                    .when_some(message.clone(), |d, m| d.child(div().text_color(theme::text_muted()).child(m)))
+                    .child(
+                        div()
+                            .text_size(px(16.))
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .child(title.clone()),
+                    )
+                    .when_some(message.clone(), |d, m| {
+                        d.child(div().text_color(theme::text_muted()).child(m))
+                    })
                     .child(input.clone())
                     .children(flags.into_iter().enumerate().map(|(i, (label, on))| {
                         div()
@@ -2697,18 +3388,37 @@ impl Workspace {
                             .justify_end()
                             .gap(px(8.))
                             .mt(px(4.))
-                            .child(ui::button("modal-cancel", "Cancel", Btn::Default).on_click(cx.listener(|this, _, w, cx| this.close_overlays(w, cx))))
-                            .child(ui::button("modal-ok", confirm.clone(), Btn::Primary).on_click(cx.listener(|this, _, w, cx| this.confirm_modal(w, cx)))),
+                            .child(
+                                ui::button("modal-cancel", "Cancel", Btn::Default).on_click(
+                                    cx.listener(|this, _, w, cx| this.close_overlays(w, cx)),
+                                ),
+                            )
+                            .child(
+                                ui::button("modal-ok", confirm.clone(), Btn::Primary).on_click(
+                                    cx.listener(|this, _, w, cx| this.confirm_modal(w, cx)),
+                                ),
+                            ),
                     )
                     .into_any_element()
             }
-            Modal::Confirm { title, message, confirm, danger, .. } => div()
+            Modal::Confirm {
+                title,
+                message,
+                confirm,
+                danger,
+                ..
+            } => div()
                 .w(px(440.))
                 .flex()
                 .flex_col()
                 .gap(px(12.))
                 .p(px(20.))
-                .child(div().text_size(px(16.)).font_weight(gpui::FontWeight::SEMIBOLD).child(title.clone()))
+                .child(
+                    div()
+                        .text_size(px(16.))
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .child(title.clone()),
+                )
                 .child(div().text_color(theme::text_muted()).child(message.clone()))
                 .child(
                     div()
@@ -2716,11 +3426,18 @@ impl Workspace {
                         .justify_end()
                         .gap(px(8.))
                         .mt(px(4.))
-                        .child(ui::button("modal-cancel", "Cancel", Btn::Default).on_click(cx.listener(|this, _, w, cx| this.close_overlays(w, cx))))
                         .child(
-                            ui::button("modal-ok", confirm.clone(), if *danger { Btn::Danger } else { Btn::Primary })
-                                .when(*danger, |b| b.bg(theme::error_bg()))
-                                .on_click(cx.listener(|this, _, w, cx| this.confirm_modal(w, cx))),
+                            ui::button("modal-cancel", "Cancel", Btn::Default)
+                                .on_click(cx.listener(|this, _, w, cx| this.close_overlays(w, cx))),
+                        )
+                        .child(
+                            ui::button(
+                                "modal-ok",
+                                confirm.clone(),
+                                if *danger { Btn::Danger } else { Btn::Primary },
+                            )
+                            .when(*danger, |b| b.bg(theme::error_bg()))
+                            .on_click(cx.listener(|this, _, w, cx| this.confirm_modal(w, cx))),
                         ),
                 )
                 .into_any_element(),
@@ -2736,7 +3453,10 @@ impl Workspace {
                 .items_center()
                 .justify_center()
                 .bg(theme::overlay())
-                .on_mouse_down(MouseButton::Left, cx.listener(|this, _, w, cx| this.close_overlays(w, cx)))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, _, w, cx| this.close_overlays(w, cx)),
+                )
                 .child(
                     div()
                         .id("modal")
@@ -2754,13 +3474,24 @@ impl Workspace {
     }
 
     fn render_diff_modal(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let Some(Modal::Diff { title, files, selected, diff, unified, .. }) = &self.modal else {
+        let Some(Modal::Diff {
+            title,
+            files,
+            selected,
+            diff,
+            unified,
+            ..
+        }) = &self.modal
+        else {
             return div().into_any_element();
         };
         let selected = *selected;
         let unified = *unified;
         let files = files.clone();
-        let file_path = files.get(selected).map(|f| f.path.clone()).unwrap_or_default();
+        let file_path = files
+            .get(selected)
+            .map(|f| f.path.clone())
+            .unwrap_or_default();
         let d = diff.clone().unwrap_or_default();
         div()
             .w(px(1180.))
@@ -2776,26 +3507,51 @@ impl Workspace {
                     .px(px(16.))
                     .border_b_1()
                     .border_color(theme::border())
-                    .child(div().font_weight(gpui::FontWeight::SEMIBOLD).child(title.clone()))
+                    .child(
+                        div()
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .child(title.clone()),
+                    )
                     .child(div().flex_1())
                     .child(self.render_diff_mode_switch(unified, true, cx))
                     .child(
                         ui::icon_button("popout-diff", "icons/popout.svg")
                             .tooltip(ui::tooltip("Open in a separate window"))
                             .on_click(cx.listener(|this, _, w, cx| {
-                                let Some(Modal::Diff { files, selected, from, to, .. }) = &this.modal else { return };
-                                let Some(f) = files.get(*selected) else { return };
+                                let Some(Modal::Diff {
+                                    files,
+                                    selected,
+                                    from,
+                                    to,
+                                    ..
+                                }) = &this.modal
+                                else {
+                                    return;
+                                };
+                                let Some(f) = files.get(*selected) else {
+                                    return;
+                                };
                                 use crate::views::diff_pane::DiffSource;
                                 let src = if from == "<commit>" {
-                                    DiffSource::Commit { rev: to.clone().unwrap_or_else(|| "HEAD".into()), path: f.path.clone() }
+                                    DiffSource::Commit {
+                                        rev: to.clone().unwrap_or_else(|| "HEAD".into()),
+                                        path: f.path.clone(),
+                                    }
                                 } else {
-                                    DiffSource::Revs { from: from.clone(), to: to.clone(), path: f.path.clone() }
+                                    DiffSource::Revs {
+                                        from: from.clone(),
+                                        to: to.clone(),
+                                        path: f.path.clone(),
+                                    }
                                 };
                                 this.close_overlays(w, cx);
                                 this.open_diff_window(src, cx);
                             })),
                     )
-                    .child(ui::icon_button("close-diff", "icons/close.svg").on_click(cx.listener(|this, _, w, cx| this.close_overlays(w, cx)))),
+                    .child(
+                        ui::icon_button("close-diff", "icons/close.svg")
+                            .on_click(cx.listener(|this, _, w, cx| this.close_overlays(w, cx))),
+                    ),
             )
             .child(
                 div()
@@ -2824,11 +3580,31 @@ impl Workspace {
                                     .cursor_pointer()
                                     .when(i == selected, |d| d.bg(theme::selected()))
                                     .when(i != selected, |d| d.hover(|s| s.bg(theme::hover())))
-                                    .child(div().w(px(10.)).font_family(theme::MONO_FONT).text_size(px(12.)).text_color(ui::status_color(f.status)).child(f.status.letter()))
-                                    .child(div().text_color(ui::status_color(f.status)).whitespace_nowrap().child(name))
-                                    .child(div().text_color(theme::text_faint()).text_size(px(12.)).whitespace_nowrap().overflow_hidden().child(dir))
+                                    .child(
+                                        div()
+                                            .w(px(10.))
+                                            .font_family(theme::MONO_FONT)
+                                            .text_size(px(12.))
+                                            .text_color(ui::status_color(f.status))
+                                            .child(f.status.letter()),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_color(ui::status_color(f.status))
+                                            .whitespace_nowrap()
+                                            .child(name),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_color(theme::text_faint())
+                                            .text_size(px(12.))
+                                            .whitespace_nowrap()
+                                            .overflow_hidden()
+                                            .child(dir),
+                                    )
                                     .on_click(cx.listener(move |this, _, _, cx| {
-                                        if let Some(Modal::Diff { selected, .. }) = &mut this.modal {
+                                        if let Some(Modal::Diff { selected, .. }) = &mut this.modal
+                                        {
                                             *selected = i;
                                         }
                                         this.load_modal_diff(cx);
@@ -2853,16 +3629,35 @@ impl Workspace {
                                     .font_family(theme::MONO_FONT)
                                     .text_size(px(12.5))
                                     .child(file_path)
-                                    .child(div().text_color(theme::green()).child(format!("+{}", d.added)))
-                                    .child(div().text_color(theme::red()).child(format!("−{}", d.removed))),
+                                    .child(
+                                        div()
+                                            .text_color(theme::green())
+                                            .child(format!("+{}", d.added)),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_color(theme::red())
+                                            .child(format!("−{}", d.removed)),
+                                    ),
                             )
-                            .child(crate::views::diff_view::render_diff(&d, unified, "Before", "After", "diff-modal-body")),
+                            .child(crate::views::diff_view::render_diff(
+                                &d,
+                                unified,
+                                "Before",
+                                "After",
+                                "diff-modal-body",
+                            )),
                     ),
             )
             .into_any_element()
     }
 
-    pub fn render_diff_mode_switch(&self, unified: bool, modal: bool, cx: &mut Context<Self>) -> impl IntoElement {
+    pub fn render_diff_mode_switch(
+        &self,
+        unified: bool,
+        modal: bool,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let seg = |id: &'static str, label: &'static str, active: bool| {
             div()
                 .id(id)
@@ -2872,7 +3667,11 @@ impl Workspace {
                 .items_center()
                 .rounded(px(5.))
                 .cursor_pointer()
-                .text_color(if active { theme::white() } else { theme::text() })
+                .text_color(if active {
+                    theme::white()
+                } else {
+                    theme::text()
+                })
                 .when(active, |d| d.bg(theme::active_tab()))
                 .child(label)
         };
@@ -2882,26 +3681,34 @@ impl Workspace {
             .rounded(px(6.))
             .border_1()
             .border_color(theme::border_strong())
-            .child(seg("mode-split", "Side-by-side", !unified).on_click(cx.listener(move |this, _, _, cx| {
-                if modal {
-                    if let Some(Modal::Diff { unified, .. }) = &mut this.modal {
-                        *unified = false;
-                    }
-                } else {
-                    this.diff_unified = false;
-                }
-                cx.notify();
-            })))
-            .child(seg("mode-unified", "Unified", unified).on_click(cx.listener(move |this, _, _, cx| {
-                if modal {
-                    if let Some(Modal::Diff { unified, .. }) = &mut this.modal {
-                        *unified = true;
-                    }
-                } else {
-                    this.diff_unified = true;
-                }
-                cx.notify();
-            })))
+            .child(
+                seg("mode-split", "Side-by-side", !unified).on_click(cx.listener(
+                    move |this, _, _, cx| {
+                        if modal {
+                            if let Some(Modal::Diff { unified, .. }) = &mut this.modal {
+                                *unified = false;
+                            }
+                        } else {
+                            this.diff_unified = false;
+                        }
+                        cx.notify();
+                    },
+                )),
+            )
+            .child(
+                seg("mode-unified", "Unified", unified).on_click(cx.listener(
+                    move |this, _, _, cx| {
+                        if modal {
+                            if let Some(Modal::Diff { unified, .. }) = &mut this.modal {
+                                *unified = true;
+                            }
+                        } else {
+                            this.diff_unified = true;
+                        }
+                        cx.notify();
+                    },
+                )),
+            )
     }
 
     fn render_empty(&mut self, cx: &mut Context<Self>) -> AnyElement {
@@ -2917,13 +3724,37 @@ impl Workspace {
                     .items_center()
                     .gap(px(14.))
                     .child(ui::icon("icons/folder.svg", 40., theme::text_faint()))
-                    .child(div().text_size(px(18.)).font_weight(gpui::FontWeight::SEMIBOLD).child("No repository open"))
-                    .child(div().text_color(theme::text_muted()).child("Open a folder that contains a Git repository."))
-                    .child(ui::button("open-repo", "Open Repository…", Btn::Primary).on_click(cx.listener(|this, _, w, cx| this.dispatch(Act::OpenRepoPicker, w, cx))))
-                    .children(self.settings.recent.iter().take(6).enumerate().map(|(i, p)| {
-                        let p2 = p.clone();
-                        ui::link(("recent", i), p.display().to_string()).on_click(cx.listener(move |this, _, w, cx| this.open_repo(p2.clone(), w, cx, true)))
-                    })),
+                    .child(
+                        div()
+                            .text_size(px(18.))
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .child("No repository open"),
+                    )
+                    .child(
+                        div()
+                            .text_color(theme::text_muted())
+                            .child("Open a folder that contains a Git repository."),
+                    )
+                    .child(
+                        ui::button("open-repo", "Open Repository…", Btn::Primary).on_click(
+                            cx.listener(|this, _, w, cx| this.dispatch(Act::OpenRepoPicker, w, cx)),
+                        ),
+                    )
+                    .children(
+                        self.settings
+                            .recent
+                            .iter()
+                            .take(6)
+                            .enumerate()
+                            .map(|(i, p)| {
+                                let p2 = p.clone();
+                                ui::link(("recent", i), p.display().to_string()).on_click(
+                                    cx.listener(move |this, _, w, cx| {
+                                        this.open_repo(p2.clone(), w, cx, true)
+                                    }),
+                                )
+                            }),
+                    ),
             )
             .into_any_element()
     }
@@ -2949,7 +3780,12 @@ pub fn render_menu_panel(
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .children(items.into_iter().enumerate().map(|(i, item)| {
             if item.separator {
-                return div().h(px(1.)).my(px(5.)).mx(px(10.)).bg(theme::border()).into_any_element();
+                return div()
+                    .h(px(1.))
+                    .my(px(5.))
+                    .mx(px(10.))
+                    .bg(theme::border())
+                    .into_any_element();
             }
             let Some(act) = item.act.clone() else {
                 return div()
@@ -2973,37 +3809,57 @@ pub fn render_menu_panel(
                 .rounded(px(5.))
                 .cursor_pointer()
                 .hover(|s| s.bg(theme::selected()))
-                .text_color(if item.danger { theme::red() } else { theme::text() })
-                .child(
-                    div()
-                        .w(px(10.))
-                        .when(item.checked, |d| d.child(ui::icon("icons/check.svg", 11., theme::text()))),
-                )
+                .text_color(if item.danger {
+                    theme::red()
+                } else {
+                    theme::text()
+                })
+                .child(div().w(px(10.)).when(item.checked, |d| {
+                    d.child(ui::icon("icons/check.svg", 11., theme::text()))
+                }))
                 .child(div().whitespace_nowrap().child(item.label.clone()))
                 .child(div().flex_1())
                 .when_some(item.hint.clone(), |d, h| {
                     d.child(
                         div()
                             .text_size(px(11.5))
-                            .text_color(if h == "→" { theme::blue() } else { theme::text_faint() })
+                            .text_color(if h == "→" {
+                                theme::blue()
+                            } else {
+                                theme::text_faint()
+                            })
                             .whitespace_nowrap()
                             .overflow_hidden()
                             .max_w(px(220.))
                             .child(h),
                     )
                 })
-                .on_click(cx.listener(move |this, _, window, cx| this.dispatch(act.clone(), window, cx)))
+                .on_click(
+                    cx.listener(move |this, _, window, cx| this.dispatch(act.clone(), window, cx)),
+                )
                 .into_any_element()
         }))
 }
 
 fn render_shortcuts(cx: &mut Context<Workspace>) -> AnyElement {
-    let mut body = div().id("shortcuts").flex().flex_col().max_h(px(620.)).overflow_y_scroll().px(px(20.)).pb(px(16.));
+    let mut body = div()
+        .id("shortcuts")
+        .flex()
+        .flex_col()
+        .max_h(px(620.))
+        .overflow_y_scroll()
+        .px(px(20.))
+        .pb(px(16.));
     let mut last = "";
     for (i, (keys, what, place)) in SHORTCUTS.iter().enumerate() {
         if *place != last {
             last = place;
-            body = body.child(div().pt(px(12.)).pb(px(4.)).child(ui::section_label(place.to_uppercase())));
+            body = body.child(
+                div()
+                    .pt(px(12.))
+                    .pb(px(4.))
+                    .child(ui::section_label(place.to_uppercase())),
+            );
         }
         body = body.child(
             div()
@@ -3013,24 +3869,27 @@ fn render_shortcuts(cx: &mut Context<Workspace>) -> AnyElement {
                 .gap(px(16.))
                 .h(px(26.))
                 .child(
-                    div()
-                        .w(px(190.))
-                        .flex_none()
-                        .child(
-                            div()
-                                .px(px(6.))
-                                .py(px(1.))
-                                .rounded(px(4.))
-                                .bg(theme::input_bg())
-                                .border_1()
-                                .border_color(theme::border())
-                                .font_family(theme::MONO_FONT)
-                                .text_size(px(12.))
-                                .text_color(theme::text())
-                                .child(*keys),
-                        ),
+                    div().w(px(190.)).flex_none().child(
+                        div()
+                            .px(px(6.))
+                            .py(px(1.))
+                            .rounded(px(4.))
+                            .bg(theme::input_bg())
+                            .border_1()
+                            .border_color(theme::border())
+                            .font_family(theme::MONO_FONT)
+                            .text_size(px(12.))
+                            .text_color(theme::text())
+                            .child(*keys),
+                    ),
                 )
-                .child(div().flex_1().min_w_0().text_color(theme::text_muted()).child(*what)),
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .text_color(theme::text_muted())
+                        .child(*what),
+                ),
         );
     }
     div()
@@ -3045,8 +3904,17 @@ fn render_shortcuts(cx: &mut Context<Workspace>) -> AnyElement {
                 .px(px(20.))
                 .border_b_1()
                 .border_color(theme::border())
-                .child(div().flex_1().text_size(px(16.)).font_weight(gpui::FontWeight::SEMIBOLD).child("Keyboard Shortcuts"))
-                .child(ui::icon_button("shortcuts-close", "icons/close.svg").on_click(cx.listener(|this, _, w, cx| this.close_overlays(w, cx)))),
+                .child(
+                    div()
+                        .flex_1()
+                        .text_size(px(16.))
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .child("Keyboard Shortcuts"),
+                )
+                .child(
+                    ui::icon_button("shortcuts-close", "icons/close.svg")
+                        .on_click(cx.listener(|this, _, w, cx| this.close_overlays(w, cx))),
+                ),
         )
         .child(body)
         .into_any_element()
@@ -3069,7 +3937,11 @@ impl Render for Workspace {
             }
         };
         let overlay_open = self.menu.is_some() || self.branch_popup;
-        let branch_popup = if self.branch_popup { Some(self.render_branch_popup(window, cx)) } else { None };
+        let branch_popup = if self.branch_popup {
+            Some(self.render_branch_popup(window, cx))
+        } else {
+            None
+        };
         let menu = self.render_menu(cx);
         let modal = self.render_modal(window, cx);
         let toast = self.render_toast(cx);
@@ -3098,22 +3970,42 @@ impl Render for Workspace {
                 }
                 this.close_overlays(w, cx)
             }))
-            .on_action(cx.listener(|this, _: &OpenRepository, w, cx| this.dispatch(Act::OpenRepoPicker, w, cx)))
+            .on_action(cx.listener(|this, _: &OpenRepository, w, cx| {
+                this.dispatch(Act::OpenRepoPicker, w, cx)
+            }))
             .on_action(cx.listener(|this, _: &TabLog, w, cx| this.switch_tab(Tab::Log, w, cx)))
-            .on_action(cx.listener(|this, _: &TabCommit, w, cx| this.switch_tab(Tab::Commit, w, cx)))
+            .on_action(
+                cx.listener(|this, _: &TabCommit, w, cx| this.switch_tab(Tab::Commit, w, cx)),
+            )
             .on_action(cx.listener(|this, _: &TabStash, w, cx| this.switch_tab(Tab::Stash, w, cx)))
-            .on_action(cx.listener(|this, _: &TabRebase, w, cx| this.switch_tab(Tab::Rebase, w, cx)))
+            .on_action(
+                cx.listener(|this, _: &TabRebase, w, cx| this.switch_tab(Tab::Rebase, w, cx)),
+            )
             .on_action(cx.listener(|this, _: &TabMerge, w, cx| this.switch_tab(Tab::Merge, w, cx)))
-            .on_action(cx.listener(|this, _: &TabConflicts, w, cx| this.switch_tab(Tab::Conflicts, w, cx)))
-            .on_action(cx.listener(|this, _: &TabBranches, w, cx| this.switch_tab(Tab::Branches, w, cx)))
-            .on_action(cx.listener(|this, _: &TabSettings, w, cx| this.switch_tab(Tab::Settings, w, cx)))
+            .on_action(
+                cx.listener(|this, _: &TabConflicts, w, cx| this.switch_tab(Tab::Conflicts, w, cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &TabBranches, w, cx| this.switch_tab(Tab::Branches, w, cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &TabSettings, w, cx| this.switch_tab(Tab::Settings, w, cx)),
+            )
             .on_action(cx.listener(|_, _: &Quit, _, cx| cx.quit()))
             .on_action(cx.listener(|this, _: &ToggleTerminal, w, cx| this.toggle_terminal(w, cx)))
             .on_action(cx.listener(|this, _: &Pull, _, cx| this.do_pull(cx)))
             .on_action(cx.listener(|this, _: &Push, _, cx| this.do_push(cx)))
-            .on_action(cx.listener(|this, _: &NewBranch, w, cx| this.dispatch(Act::PromptNewBranch, w, cx)))
-            .on_action(cx.listener(|this, _: &StashChanges, w, cx| this.dispatch(Act::PromptStash, w, cx)))
-            .on_action(cx.listener(|this, _: &RollbackSelected, w, cx| this.rollback_checked(w, cx)))
+            .on_action(
+                cx.listener(|this, _: &NewBranch, w, cx| {
+                    this.dispatch(Act::PromptNewBranch, w, cx)
+                }),
+            )
+            .on_action(
+                cx.listener(|this, _: &StashChanges, w, cx| this.dispatch(Act::PromptStash, w, cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &RollbackSelected, w, cx| this.rollback_checked(w, cx)),
+            )
             .on_action(cx.listener(|this, _: &BranchPopup, w, cx| {
                 this.menu = None;
                 this.modal = None;
@@ -3150,15 +4042,25 @@ impl Render for Workspace {
                     this.drag_to(split, start, value, ev.position, cx);
                 }
             }))
-            .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, cx| {
-                if this.dragging.is_some() {
-                    this.end_drag();
-                    cx.notify();
-                }
-            }))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    if this.dragging.is_some() {
+                        this.end_drag();
+                        cx.notify();
+                    }
+                }),
+            )
             .when(self.dragging.is_some(), |d| {
-                let vertical = matches!(self.dragging, Some((Split::CommitMsg | Split::Terminal, _, _)));
-                d.cursor(if vertical { gpui::CursorStyle::ResizeUpDown } else { gpui::CursorStyle::ResizeLeftRight })
+                let vertical = matches!(
+                    self.dragging,
+                    Some((Split::CommitMsg | Split::Terminal, _, _))
+                );
+                d.cursor(if vertical {
+                    gpui::CursorStyle::ResizeUpDown
+                } else {
+                    gpui::CursorStyle::ResizeLeftRight
+                })
             })
             .child(top)
             .child(div().flex().flex_1().min_h_0().child(content))
@@ -3170,8 +4072,14 @@ impl Render for Workspace {
                         .id("overlay-catcher")
                         .absolute()
                         .inset_0()
-                        .on_mouse_down(MouseButton::Left, cx.listener(|this, _, w, cx| this.close_overlays(w, cx)))
-                        .on_mouse_down(MouseButton::Right, cx.listener(|this, _, w, cx| this.close_overlays(w, cx))),
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|this, _, w, cx| this.close_overlays(w, cx)),
+                        )
+                        .on_mouse_down(
+                            MouseButton::Right,
+                            cx.listener(|this, _, w, cx| this.close_overlays(w, cx)),
+                        ),
                 )
             })
             .children(branch_popup)

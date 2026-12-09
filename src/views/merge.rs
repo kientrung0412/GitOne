@@ -1,6 +1,9 @@
 //! Merge branches screen.
 
-use gpui::{canvas, div, point, prelude::*, px, AnyElement, Context, MouseButton, MouseDownEvent, PathBuilder, Window};
+use gpui::{
+    canvas, div, point, prelude::*, px, AnyElement, Context, MouseButton, MouseDownEvent,
+    PathBuilder, Window,
+};
 
 use crate::app::{Act, MenuItem, MergePreview, Workspace};
 use crate::theme;
@@ -8,7 +11,9 @@ use crate::ui::{self, Btn};
 
 impl Workspace {
     pub fn load_merge_preview(&mut self, cx: &mut Context<Self>) {
-        let Some(repo) = self.repo.clone() else { return };
+        let Some(repo) = self.repo.clone() else {
+            return;
+        };
         let Some(branch) = self.merge_branch.clone() else {
             self.merge_preview = None;
             return;
@@ -24,11 +29,20 @@ impl Workspace {
             return;
         };
         let text = repo
-            .run(["log", "--format=%h\u{1f}%s", "-n", "8", &format!("HEAD..{branch}")])
+            .run([
+                "log",
+                "--format=%h\u{1f}%s",
+                "-n",
+                "8",
+                &format!("HEAD..{branch}"),
+            ])
             .unwrap_or_default();
         let commits: Vec<(String, String)> = text
             .lines()
-            .filter_map(|l| l.split_once('\u{1f}').map(|(a, b)| (a.to_string(), b.to_string())))
+            .filter_map(|l| {
+                l.split_once('\u{1f}')
+                    .map(|(a, b)| (a.to_string(), b.to_string()))
+            })
             .collect();
         let total = repo
             .run(["rev-list", "--count", &format!("HEAD..{branch}")])
@@ -45,18 +59,31 @@ impl Workspace {
                 .lines()
                 .map(String::from)
                 .collect();
-            for l in repo.run(["diff", "--name-only", mb, &branch]).unwrap_or_default().lines() {
+            for l in repo
+                .run(["diff", "--name-only", mb, &branch])
+                .unwrap_or_default()
+                .lines()
+            {
                 if ours.contains(l) {
                     overlap.push(l.to_string());
                 }
             }
         }
-        self.merge_preview = Some(MergePreview { branch, commits, total, can_ff, up_to_date: total == 0, overlap });
+        self.merge_preview = Some(MergePreview {
+            branch,
+            commits,
+            total,
+            can_ff,
+            up_to_date: total == 0,
+            overlap,
+        });
         cx.notify();
     }
 
     fn do_merge(&mut self, cx: &mut Context<Self>) {
-        let Some(branch) = self.merge_branch.clone() else { return };
+        let Some(branch) = self.merge_branch.clone() else {
+            return;
+        };
         let o = self.merge_opts.clone();
         let msg = self.merge_msg.read(cx).text();
         self.run_git_then(
@@ -109,7 +136,11 @@ impl Workspace {
                 .items_center()
                 .rounded(px(14.))
                 .border_1()
-                .border_color(if on { theme::accent() } else { theme::border_strong() })
+                .border_color(if on {
+                    theme::accent()
+                } else {
+                    theme::border_strong()
+                })
                 .when(on, |d| d.bg(theme::selected()))
                 .font_family(theme::MONO_FONT)
                 .text_size(px(12.))
@@ -185,7 +216,12 @@ impl Workspace {
                     .child("Merge into")
                     .child(div().text_color(theme::green()).child(current.clone())),
             )
-            .child(div().mt(px(8.)).text_color(theme::text_muted()).child("Branch to merge"))
+            .child(
+                div()
+                    .mt(px(8.))
+                    .text_color(theme::text_muted())
+                    .child("Branch to merge"),
+            )
             .child(
                 div()
                     .id("merge-branch")
@@ -201,31 +237,51 @@ impl Workspace {
                     .cursor_pointer()
                     .child(branch.clone().unwrap_or_else(|| "Choose a branch…".into()))
                     .child(ui::icon("icons/chevron-down.svg", 11., theme::text()))
-                    .on_mouse_down(MouseButton::Left, cx.listener(|this, ev: &MouseDownEvent, _, cx| {
-                        cx.stop_propagation();
-                        let head = this.snap.head_branch.clone();
-                        let mut items = vec![MenuItem::header("LOCAL")];
-                        for b in &this.snap.branches.local {
-                            if Some(&b.name) == head.as_ref() {
-                                continue;
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, ev: &MouseDownEvent, _, cx| {
+                            cx.stop_propagation();
+                            let head = this.snap.head_branch.clone();
+                            let mut items = vec![MenuItem::header("LOCAL")];
+                            for b in &this.snap.branches.local {
+                                if Some(&b.name) == head.as_ref() {
+                                    continue;
+                                }
+                                items.push(
+                                    MenuItem::new(
+                                        b.name.clone(),
+                                        Act::SetMergeBranch(b.name.clone()),
+                                    )
+                                    .checked(this.merge_branch.as_ref() == Some(&b.name)),
+                                );
                             }
-                            items.push(MenuItem::new(b.name.clone(), Act::SetMergeBranch(b.name.clone())).checked(this.merge_branch.as_ref() == Some(&b.name)));
-                        }
-                        if !this.snap.branches.remote.is_empty() {
-                            items.push(MenuItem::header("REMOTE"));
-                            for b in this.snap.branches.remote.iter().take(40) {
-                                items.push(MenuItem::new(b.name.clone(), Act::SetMergeBranch(b.name.clone())).checked(this.merge_branch.as_ref() == Some(&b.name)));
+                            if !this.snap.branches.remote.is_empty() {
+                                items.push(MenuItem::header("REMOTE"));
+                                for b in this.snap.branches.remote.iter().take(40) {
+                                    items.push(
+                                        MenuItem::new(
+                                            b.name.clone(),
+                                            Act::SetMergeBranch(b.name.clone()),
+                                        )
+                                        .checked(this.merge_branch.as_ref() == Some(&b.name)),
+                                    );
+                                }
                             }
-                        }
-                        let mut pos = ev.position;
-                        pos = point(pos.x - px(200.), pos.y + px(16.));
-                        this.open_menu(pos, items, cx);
-                        if let Some(m) = &mut this.menu {
-                            m.min_width = 470.;
-                        }
-                    })),
+                            let mut pos = ev.position;
+                            pos = point(pos.x - px(200.), pos.y + px(16.));
+                            this.open_menu(pos, items, cx);
+                            if let Some(m) = &mut this.menu {
+                                m.min_width = 470.;
+                            }
+                        }),
+                    ),
             )
-            .child(div().mt(px(12.)).text_color(theme::text_muted()).child("Options"))
+            .child(
+                div()
+                    .mt(px(12.))
+                    .text_color(theme::text_muted())
+                    .child("Options"),
+            )
             .child(
                 div()
                     .flex()
@@ -237,36 +293,89 @@ impl Workspace {
                     .child(chip("o-nocommit", "--no-commit", o.no_commit, cx))
                     .child(chip("o-noverify", "--no-verify", o.no_verify, cx)),
             )
-            .children(desc.into_iter().map(|d| div().text_size(px(12.)).text_color(theme::text_muted()).child(d)))
-            .child(div().mt(px(12.)).text_color(theme::text_muted()).child("Commit message"))
+            .children(desc.into_iter().map(|d| {
+                div()
+                    .text_size(px(12.))
+                    .text_color(theme::text_muted())
+                    .child(d)
+            }))
+            .child(
+                div()
+                    .mt(px(12.))
+                    .text_color(theme::text_muted())
+                    .child("Commit message"),
+            )
             .child(div().h(px(96.)).flex().child(self.merge_msg.clone()))
-            .child(div().text_size(px(12.)).text_color(theme::text_muted()).child(if o.squash { "Not used with --squash: commit the staged result yourself." } else { "Used for the merge commit." }))
+            .child(
+                div()
+                    .text_size(px(12.))
+                    .text_color(theme::text_muted())
+                    .child(if o.squash {
+                        "Not used with --squash: commit the staged result yourself."
+                    } else {
+                        "Used for the merge commit."
+                    }),
+            )
             .child(
                 div()
                     .flex()
                     .justify_end()
                     .gap(px(8.))
                     .mt(px(12.))
-                    .child(ui::button("merge-cancel", "Cancel", Btn::Default).on_click(cx.listener(|this, _, w, cx| this.switch_tab(crate::app::Tab::Log, w, cx))))
-                    .child(ui::disabled(ui::button("merge-go", "Merge", Btn::Primary).px(px(18.)), branch.is_none()).on_click(cx.listener(|this, _, _, cx| this.do_merge(cx)))),
+                    .child(ui::button("merge-cancel", "Cancel", Btn::Default).on_click(
+                        cx.listener(|this, _, w, cx| this.switch_tab(crate::app::Tab::Log, w, cx)),
+                    ))
+                    .child(
+                        ui::disabled(
+                            ui::button("merge-go", "Merge", Btn::Primary).px(px(18.)),
+                            branch.is_none(),
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| this.do_merge(cx))),
+                    ),
             );
 
         // preview
         let p = self.merge_preview.clone();
-        let mut preview = div().flex().flex_col().gap(px(10.)).flex_1().min_w_0().p(px(24.)).child(ui::section_label("PREVIEW"));
+        let mut preview = div()
+            .flex()
+            .flex_col()
+            .gap(px(10.))
+            .flex_1()
+            .min_w_0()
+            .p(px(24.))
+            .child(ui::section_label("PREVIEW"));
         match p {
-            None => preview = preview.child(div().text_color(theme::text_muted()).child("Choose a branch to see what the merge will do.")),
+            None => {
+                preview = preview.child(
+                    div()
+                        .text_color(theme::text_muted())
+                        .child("Choose a branch to see what the merge will do."),
+                )
+            }
             Some(p) if p.up_to_date => {
-                preview = preview.child(div().child(format!("{current} already contains every commit from {}.", p.branch))).child(
-                    div().px(px(14.)).py(px(12.)).rounded(px(8.)).bg(theme::ok_bg()).child("Already up to date — nothing to merge."),
-                );
+                preview = preview
+                    .child(div().child(format!(
+                        "{current} already contains every commit from {}.",
+                        p.branch
+                    )))
+                    .child(
+                        div()
+                            .px(px(14.))
+                            .py(px(12.))
+                            .rounded(px(8.))
+                            .bg(theme::ok_bg())
+                            .child("Already up to date — nothing to merge."),
+                    );
             }
             Some(p) => {
                 let creates_commit = !(p.can_ff && !o.no_ff) && !o.squash;
                 let result_text = if o.squash {
                     format!("All changes from {} are staged on {current}; you commit them as one commit.", p.branch)
                 } else if p.can_ff && !o.no_ff {
-                    format!("{current} fast-forwards to {}. No merge commit is created.", p.branch)
+                    format!(
+                        "{current} fast-forwards to {}. No merge commit is created.",
+                        p.branch
+                    )
                 } else if o.ff_only {
                     "A fast-forward is not possible; the merge will be refused.".to_string()
                 } else {

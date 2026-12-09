@@ -82,6 +82,9 @@ pub enum FileStatus {
     Untracked,
     Conflicted,
     TypeChanged,
+    /// Deleted at one path and present, unversioned, at another: a move git
+    /// does not see until both sides are staged (typical after `reset --mixed`).
+    Moved,
 }
 
 impl FileStatus {
@@ -95,6 +98,7 @@ impl FileStatus {
             FileStatus::Untracked => "?",
             FileStatus::Conflicted => "U",
             FileStatus::TypeChanged => "T",
+            FileStatus::Moved => "R",
         }
     }
 
@@ -260,8 +264,12 @@ impl Repo {
         }
         let text = String::from_utf8_lossy(&out.stdout);
         let mut lines = text.lines();
-        let root = lines.next().ok_or_else(|| anyhow!("unexpected git output"))?;
-        let git_dir = lines.next().ok_or_else(|| anyhow!("unexpected git output"))?;
+        let root = lines
+            .next()
+            .ok_or_else(|| anyhow!("unexpected git output"))?;
+        let git_dir = lines
+            .next()
+            .ok_or_else(|| anyhow!("unexpected git output"))?;
         Ok(Repo {
             root: PathBuf::from(root.trim()),
             git_dir: PathBuf::from(git_dir.trim()),
@@ -460,7 +468,11 @@ impl Repo {
         tags.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.cmp(&a.1)));
         out.tags = tags.into_iter().map(|(_, n)| n).collect();
         if let Ok(r) = self.run(["remote"]) {
-            out.remotes = r.lines().map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect();
+            out.remotes = r
+                .lines()
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .collect();
         }
         Ok(out)
     }
@@ -504,10 +516,18 @@ impl Repo {
             .run(["rev-parse", "--git-path", "objects/info"])
             .map(|s| {
                 let p = PathBuf::from(s.trim());
-                if p.is_absolute() { p } else { self.root.join(p) }
+                if p.is_absolute() {
+                    p
+                } else {
+                    self.root.join(p)
+                }
             })
             .unwrap_or_else(|_| self.git_dir.join("objects").join("info"));
-        info.join("commit-graph").exists() || info.join("commit-graphs").join("commit-graph-chain").exists()
+        info.join("commit-graph").exists()
+            || info
+                .join("commit-graphs")
+                .join("commit-graph-chain")
+                .exists()
     }
 
     /// Start streaming the log; commits are read in batches with `LogStream::next_batch`.
@@ -518,7 +538,9 @@ impl Repo {
             args.push("--date-order".into());
         }
         args.push("--decorate=full".into());
-        args.push(format!("--format=%H{FS}%P{FS}%an{FS}%ae{FS}%at{FS}%s{FS}%D{RS}"));
+        args.push(format!(
+            "--format=%H{FS}%P{FS}%an{FS}%ae{FS}%at{FS}%s{FS}%D{RS}"
+        ));
         match &filter.revision {
             Some(r) => args.push(r.clone()),
             None => {
@@ -546,7 +568,11 @@ impl Repo {
             .spawn()
             .context("failed to run git log")?;
         let stdout = child.stdout.take().ok_or_else(|| anyhow!("no stdout"))?;
-        Ok(LogStream { child, reader: std::io::BufReader::with_capacity(1 << 16, stdout), done: false })
+        Ok(LogStream {
+            child,
+            reader: std::io::BufReader::with_capacity(1 << 16, stdout),
+            done: false,
+        })
     }
 
     pub fn authors(&self) -> Vec<String> {
@@ -563,7 +589,10 @@ impl Repo {
     }
 
     pub fn commit_message(&self, rev: &str) -> Result<String> {
-        Ok(self.run(["log", "-1", "--format=%B", rev])?.trim_end().to_string())
+        Ok(self
+            .run(["log", "-1", "--format=%B", rev])?
+            .trim_end()
+            .to_string())
     }
 
     pub fn commit_files(&self, rev: &str) -> Result<Vec<ChangedFile>> {
@@ -629,7 +658,138 @@ impl Repo {
                 status,
             });
         }
+        self.pair_moves(&mut out);
         Ok(out)
+    }
+
+    /// Joins a deleted file with an unversioned file of the same name and
+    /// mostly the same content into one `Moved` entry.
+    fn pair_moves(&self, files: &mut Vec<ChangedFile>) {
+        const MAX_PAIRS: usize = 2000;
+        const MAX_BYTES: u64 = 4 << 20;
+        let base = |p: &str| p.rsplit('/').next().unwrap_or(p).to_string();
+        let mut deleted: HashMap<String, Vec<usize>> = HashMap::new();
+        let mut untracked: HashMap<String, Vec<usize>> = HashMap::new();
+        for (i, f) in files.iter().enumerate() {
+            match f.status {
+                FileStatus::Deleted => deleted.entry(base(&f.path)).or_default().push(i),
+                FileStatus::Untracked => untracked.entry(base(&f.path)).or_default().push(i),
+                _ => {}
+            }
+        }
+        if deleted.is_empty() || untracked.is_empty() || self.head_hash().is_none() {
+            return;
+        }
+        // Only unambiguous names: one deleted and one new file called the same.
+        let mut pairs: Vec<(usize, usize)> = deleted
+            .iter()
+            .filter(|(_, d)| d.len() == 1)
+            .filter_map(|(name, d)| {
+                untracked
+                    .get(name)
+                    .filter(|u| u.len() == 1)
+                    .map(|u| (d[0], u[0]))
+            })
+            .collect();
+        pairs.sort_unstable();
+        pairs.truncate(MAX_PAIRS);
+        pairs.retain(|(_, n)| {
+            std::fs::metadata(self.root.join(&files[*n].path))
+                .map(|m| m.len() <= MAX_BYTES)
+                .unwrap_or(false)
+        });
+        if pairs.is_empty() {
+            return;
+        }
+        let specs: Vec<String> = pairs
+            .iter()
+            .map(|(d, _)| format!("HEAD:{}", files[*d].path))
+            .collect();
+        let blobs = self.cat_files(&specs);
+        let mut gone = std::collections::HashSet::new();
+        for ((d, n), old) in pairs.into_iter().zip(blobs) {
+            let Some(old) = old else { continue };
+            if old.len() as u64 > MAX_BYTES {
+                continue;
+            }
+            let Ok(new) = std::fs::read(self.root.join(&files[n].path)) else {
+                continue;
+            };
+            if similar_content(&old, &new) {
+                let new_path = files[n].path.clone();
+                let old_path = files[d].path.clone();
+                files[d] = ChangedFile {
+                    path: new_path,
+                    old_path: Some(old_path),
+                    status: FileStatus::Moved,
+                };
+                gone.insert(n);
+            }
+        }
+        if !gone.is_empty() {
+            let mut i = 0;
+            files.retain(|_| {
+                let keep = !gone.contains(&i);
+                i += 1;
+                keep
+            });
+        }
+    }
+
+    /// Contents of several objects (`rev:path` specs) through one `git cat-file --batch`.
+    pub fn cat_files(&self, specs: &[String]) -> Vec<Option<Vec<u8>>> {
+        use std::io::{Read, Write};
+        let none = || specs.iter().map(|_| None).collect();
+        let mut c = self.cmd();
+        c.args(["cat-file", "--batch"])
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::null());
+        let Ok(mut child) = c.spawn() else {
+            return none();
+        };
+        let input: String = specs
+            .iter()
+            .map(|s| format!("{}\n", s.replace('\n', " ")))
+            .collect();
+        let Some(mut stdin) = child.stdin.take() else {
+            return none();
+        };
+        let writer = std::thread::spawn(move || {
+            let _ = stdin.write_all(input.as_bytes());
+        });
+        let mut out = Vec::new();
+        if let Some(mut so) = child.stdout.take() {
+            let _ = so.read_to_end(&mut out);
+        }
+        let _ = writer.join();
+        let _ = child.wait();
+        let mut res = Vec::with_capacity(specs.len());
+        let mut pos = 0;
+        for _ in specs {
+            let Some(nl) = out[pos.min(out.len())..].iter().position(|b| *b == b'\n') else {
+                res.push(None);
+                continue;
+            };
+            let header = String::from_utf8_lossy(&out[pos..pos + nl]).to_string();
+            pos += nl + 1;
+            let size = header
+                .rsplit(' ')
+                .next()
+                .and_then(|n| n.parse::<usize>().ok());
+            match size {
+                Some(size)
+                    if !header.ends_with(" missing")
+                        && !header.ends_with(" ambiguous")
+                        && pos + size <= out.len() =>
+                {
+                    res.push(Some(out[pos..pos + size].to_vec()));
+                    pos += size + 1;
+                }
+                _ => res.push(None),
+            }
+        }
+        res
     }
 
     pub fn conflicted_files(&self) -> Vec<String> {
@@ -645,6 +805,9 @@ impl Repo {
 
     /// Full-context diff of one working-tree file against HEAD.
     pub fn working_diff(&self, file: &ChangedFile, ignore_ws: bool) -> Result<String> {
+        if file.status == FileStatus::Moved {
+            return self.moved_diff(file, ignore_ws);
+        }
         if file.status == FileStatus::Untracked {
             let full = self.root.join(&file.path);
             let content = read_text_lossy(&full)?;
@@ -667,8 +830,56 @@ impl Repo {
         self.run(&args)
     }
 
-    pub fn diff_revs(&self, from: &str, to: Option<&str>, path: &str, ignore_ws: bool) -> Result<String> {
-        let mut args: Vec<String> = vec!["diff".into(), "--no-ext-diff".into(), "-U100000".into(), "-M".into()];
+    /// Diff of an unstaged move: the old path in HEAD against the new file.
+    fn moved_diff(&self, file: &ChangedFile, ignore_ws: bool) -> Result<String> {
+        let old_path = file.old_path.clone().unwrap_or_default();
+        let old = self
+            .cat_files(&[format!("HEAD:{old_path}")])
+            .pop()
+            .flatten()
+            .unwrap_or_default();
+        let new_full = self.root.join(&file.path);
+        let new = std::fs::read(&new_full)?;
+        if normalize_eol(&old) == normalize_eol(&new) {
+            return Ok(synthetic_same_diff(
+                &old_path,
+                &file.path,
+                &String::from_utf8_lossy(&new),
+            ));
+        }
+        let tmp = self.git_dir.join("GITONE_MOVED_OLD");
+        std::fs::write(&tmp, &old)?;
+        let mut args: Vec<String> = vec![
+            "diff".into(),
+            "--no-index".into(),
+            "--no-ext-diff".into(),
+            "-U100000".into(),
+        ];
+        if ignore_ws {
+            args.push("-w".into());
+        }
+        args.push("--".into());
+        args.push(tmp.to_string_lossy().to_string());
+        args.push(new_full.to_string_lossy().to_string());
+        let out = self.run_raw(&args);
+        let _ = std::fs::remove_file(&tmp);
+        // `diff --no-index` exits with 1 when the files differ.
+        Ok(out?.stdout)
+    }
+
+    pub fn diff_revs(
+        &self,
+        from: &str,
+        to: Option<&str>,
+        path: &str,
+        ignore_ws: bool,
+    ) -> Result<String> {
+        let mut args: Vec<String> = vec![
+            "diff".into(),
+            "--no-ext-diff".into(),
+            "-U100000".into(),
+            "-M".into(),
+        ];
         if ignore_ws {
             args.push("-w".into());
         }
@@ -682,7 +893,13 @@ impl Repo {
     }
 
     pub fn diff_names(&self, from: &str, to: Option<&str>) -> Result<Vec<ChangedFile>> {
-        let mut args: Vec<String> = vec!["diff".into(), "--name-status".into(), "-z".into(), "-M".into(), from.into()];
+        let mut args: Vec<String> = vec![
+            "diff".into(),
+            "--name-status".into(),
+            "-z".into(),
+            "-M".into(),
+            from.into(),
+        ];
         if let Some(t) = to {
             args.push(t.into());
         }
@@ -692,11 +909,15 @@ impl Repo {
     /// Diff of one file in a commit against its first parent.
     pub fn commit_file_diff(&self, rev: &str, path: &str, ignore_ws: bool) -> Result<String> {
         let parent = format!("{rev}^");
-        let has_parent = self.run(["rev-parse", "--verify", "--quiet", &parent]).is_ok();
+        let has_parent = self
+            .run(["rev-parse", "--verify", "--quiet", &parent])
+            .is_ok();
         if has_parent {
             self.diff_revs(&parent, Some(rev), path, ignore_ws)
         } else {
-            let content = self.run(["show", &format!("{rev}:{path}")]).unwrap_or_default();
+            let content = self
+                .run(["show", &format!("{rev}:{path}")])
+                .unwrap_or_default();
             Ok(synthetic_added_diff(path, &content))
         }
     }
@@ -711,7 +932,11 @@ impl Repo {
         }
         let msg_file = self.git_dir.join("GITONE_COMMIT_MSG");
         std::fs::write(&msg_file, message)?;
-        let mut args: Vec<String> = vec!["commit".into(), "-F".into(), msg_file.to_string_lossy().into()];
+        let mut args: Vec<String> = vec![
+            "commit".into(),
+            "-F".into(),
+            msg_file.to_string_lossy().into(),
+        ];
         if amend {
             args.push("--amend".into());
         }
@@ -729,7 +954,11 @@ impl Repo {
         let tracked: Vec<String> = files
             .iter()
             .filter(|f| f.status != FileStatus::Untracked && f.status != FileStatus::Added)
-            .flat_map(|f| std::iter::once(f.path.clone()).chain(f.old_path.clone()))
+            .flat_map(|f| {
+                // An unstaged move: only the old path is known to git.
+                let new = (f.status != FileStatus::Moved).then(|| f.path.clone());
+                new.into_iter().chain(f.old_path.clone())
+            })
             .collect();
         let added: Vec<String> = files
             .iter()
@@ -753,7 +982,10 @@ impl Repo {
             self.run(&a)?;
         }
         for f in files {
-            if f.status == FileStatus::Untracked || f.status == FileStatus::Added {
+            if matches!(
+                f.status,
+                FileStatus::Untracked | FileStatus::Added | FileStatus::Moved
+            ) {
                 let p = self.root.join(&f.path);
                 let _ = std::fs::remove_file(p);
             }
@@ -793,7 +1025,10 @@ impl Repo {
                 .unwrap_or_default(),
         );
         let untracked_ref = format!("{reference}^3");
-        if self.run(["rev-parse", "--verify", "--quiet", &untracked_ref]).is_ok() {
+        if self
+            .run(["rev-parse", "--verify", "--quiet", &untracked_ref])
+            .is_ok()
+        {
             let text = self
                 .run(["ls-tree", "-r", "-z", "--name-only", &untracked_ref])
                 .unwrap_or_default();
@@ -808,12 +1043,22 @@ impl Repo {
         files
     }
 
-    pub fn stash_file_diff(&self, reference: &str, file: &ChangedFile, ignore_ws: bool) -> Result<String> {
+    pub fn stash_file_diff(
+        &self,
+        reference: &str,
+        file: &ChangedFile,
+        ignore_ws: bool,
+    ) -> Result<String> {
         if file.status == FileStatus::Untracked {
             let content = self.run(["show", &format!("{reference}^3:{}", file.path)])?;
             return Ok(synthetic_added_diff(&file.path, &content));
         }
-        self.diff_revs(&format!("{reference}^1"), Some(reference), &file.path, ignore_ws)
+        self.diff_revs(
+            &format!("{reference}^1"),
+            Some(reference),
+            &file.path,
+            ignore_ws,
+        )
     }
 
     pub fn stash_push(&self, message: &str, keep_index: bool, untracked: bool) -> Result<String> {
@@ -834,14 +1079,22 @@ impl Repo {
     // ------------------------------------------------------------ rebasing
 
     pub fn merge_base(&self, a: &str, b: &str) -> Option<String> {
-        self.run(["merge-base", a, b]).ok().map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
-    }
-
-    pub fn rev_parse(&self, rev: &str) -> Option<String> {
-        self.run(["rev-parse", "--verify", "--quiet", &format!("{rev}^{{commit}}")])
+        self.run(["merge-base", a, b])
             .ok()
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty())
+    }
+
+    pub fn rev_parse(&self, rev: &str) -> Option<String> {
+        self.run([
+            "rev-parse",
+            "--verify",
+            "--quiet",
+            &format!("{rev}^{{commit}}"),
+        ])
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
     }
 
     pub fn commits_between(&self, base: &str, tip: &str) -> Result<Vec<CommitInfo>> {
@@ -912,30 +1165,67 @@ impl Repo {
         }
         let mut with_depth = Vec::new();
         for h in hashes {
-            let ok = self.run_raw(["merge-base", "--is-ancestor", h, "HEAD"]).map(|o| o.ok).unwrap_or(false);
+            let ok = self
+                .run_raw(["merge-base", "--is-ancestor", h, "HEAD"])
+                .map(|o| o.ok)
+                .unwrap_or(false);
             if !ok {
-                anyhow::bail!("{} is not on the current branch; only its own commits can be changed", &h[..h.len().min(7)]);
+                anyhow::bail!(
+                    "{} is not on the current branch; only its own commits can be changed",
+                    &h[..h.len().min(7)]
+                );
             }
-            let n: usize = self.run(["rev-list", "--count", &format!("{h}..HEAD")])?.trim().parse().unwrap_or(0);
+            let n: usize = self
+                .run(["rev-list", "--count", &format!("{h}..HEAD")])?
+                .trim()
+                .parse()
+                .unwrap_or(0);
             with_depth.push((n, h.clone()));
         }
         with_depth.sort_by(|a, b| b.0.cmp(&a.0));
         let oldest = with_depth[0].1.clone();
-        let merges = self.run(["rev-list", "--count", "--merges", &format!("{oldest}..HEAD")])?.trim().parse::<usize>().unwrap_or(0);
+        let merges = self
+            .run([
+                "rev-list",
+                "--count",
+                "--merges",
+                &format!("{oldest}..HEAD"),
+            ])?
+            .trim()
+            .parse::<usize>()
+            .unwrap_or(0);
         if merges > 0 {
-            anyhow::bail!("There are merge commits after {}; use Interactive Rebase instead", &oldest[..oldest.len().min(7)]);
+            anyhow::bail!(
+                "There are merge commits after {}; use Interactive Rebase instead",
+                &oldest[..oldest.len().min(7)]
+            );
         }
-        if self.run_raw(["rev-parse", "-q", "--verify", &format!("{oldest}^2")]).map(|o| o.ok).unwrap_or(false) {
-            anyhow::bail!("{} is a merge commit; use Interactive Rebase instead", &oldest[..oldest.len().min(7)]);
+        if self
+            .run_raw(["rev-parse", "-q", "--verify", &format!("{oldest}^2")])
+            .map(|o| o.ok)
+            .unwrap_or(false)
+        {
+            anyhow::bail!(
+                "{} is a merge commit; use Interactive Rebase instead",
+                &oldest[..oldest.len().min(7)]
+            );
         }
         let mut seq = vec![oldest.clone()];
-        seq.extend(self.commits_between(&oldest, "HEAD")?.into_iter().map(|c| c.hash));
+        seq.extend(
+            self.commits_between(&oldest, "HEAD")?
+                .into_iter()
+                .map(|c| c.hash),
+        );
         Ok((oldest, seq))
     }
 
     fn rebase_from(&self, oldest: &str, todo: &str) -> Result<String> {
         let parent = format!("{oldest}^");
-        let upstream = if self.rev_parse(&parent).is_some() { parent } else { "--root".into() };
+        let upstream = if self.rev_parse(&parent).is_some() {
+            parent
+        } else {
+            "--root".into()
+        };
         self.rebase_interactive(&upstream, &upstream, todo)
     }
 
@@ -966,7 +1256,10 @@ impl Repo {
         }
         let (oldest, seq) = self.linear_range(hashes)?;
         let set: std::collections::HashSet<&str> = hashes.iter().map(|h| h.as_str()).collect();
-        let last = seq.iter().rposition(|h| set.contains(h.as_str())).unwrap_or(0);
+        let last = seq
+            .iter()
+            .rposition(|h| set.contains(h.as_str()))
+            .unwrap_or(0);
         if seq[..=last].iter().any(|h| !set.contains(h.as_str())) {
             anyhow::bail!("Only consecutive commits can be squashed");
         }
@@ -981,10 +1274,19 @@ impl Repo {
     /// Change the message of any commit reachable from HEAD.
     pub fn reword(&self, hash: &str, message: &str) -> Result<String> {
         let head = self.head_hash().unwrap_or_default();
-        let msg_file = self.git_dir.join(format!("GITONE_REWORD_{}", &hash[..hash.len().min(12)]));
+        let msg_file = self
+            .git_dir
+            .join(format!("GITONE_REWORD_{}", &hash[..hash.len().min(12)]));
         std::fs::write(&msg_file, message)?;
         let result = if head == hash {
-            self.run(["commit", "--amend", "--allow-empty", "--only", "-F", &msg_file.to_string_lossy()])
+            self.run([
+                "commit",
+                "--amend",
+                "--allow-empty",
+                "--only",
+                "-F",
+                &msg_file.to_string_lossy(),
+            ])
         } else {
             let commits = self.commits_between(hash, "HEAD")?;
             let mut todo = String::new();
@@ -997,7 +1299,11 @@ impl Repo {
                 todo.push_str(&format!("pick {}\n", c.hash));
             }
             let parent = format!("{hash}^");
-            let upstream = if self.rev_parse(&parent).is_some() { parent } else { "--root".into() };
+            let upstream = if self.rev_parse(&parent).is_some() {
+                parent
+            } else {
+                "--root".into()
+            };
             let r = self.rebase_interactive(&upstream, &upstream, &todo);
             r
         };
@@ -1116,7 +1422,11 @@ impl Repo {
 
     /// Save the changes of `files` (all changes when empty) as a patch, then revert them.
     pub fn shelve(&self, message: &str, files: &[ChangedFile]) -> Result<()> {
-        let files: Vec<ChangedFile> = if files.is_empty() { self.status()? } else { files.to_vec() };
+        let files: Vec<ChangedFile> = if files.is_empty() {
+            self.status()?
+        } else {
+            files.to_vec()
+        };
         if files.is_empty() {
             bail!("there are no local changes to shelve");
         }
@@ -1165,13 +1475,18 @@ impl Repo {
             files: files.iter().map(|f| f.path.clone()).collect(),
         };
         std::fs::write(dir.join("meta.json"), serde_json::to_string_pretty(&meta)?)?;
-        self.discard(&files.iter().map(|f| {
-            let mut f = f.clone();
-            if f.status == FileStatus::Untracked {
-                f.status = FileStatus::Added; // intent-to-add entry must be dropped too
-            }
-            f
-        }).collect::<Vec<_>>())?;
+        self.discard(
+            &files
+                .iter()
+                .map(|f| {
+                    let mut f = f.clone();
+                    if f.status == FileStatus::Untracked {
+                        f.status = FileStatus::Added; // intent-to-add entry must be dropped too
+                    }
+                    f
+                })
+                .collect::<Vec<_>>(),
+        )?;
         Ok(())
     }
 
@@ -1210,10 +1525,7 @@ pub fn error_text(out: &GitOutput) -> String {
     if s.is_empty() {
         s = out.stdout.trim().to_string();
     }
-    let lines: Vec<&str> = s
-        .lines()
-        .filter(|l| !l.starts_with("hint:"))
-        .collect();
+    let lines: Vec<&str> = s.lines().filter(|l| !l.starts_with("hint:")).collect();
     let s = lines.join("\n");
     if s.is_empty() {
         "git command failed".into()
@@ -1323,7 +1635,10 @@ fn parse_stash_subject(s: &str) -> (String, String) {
         .unwrap_or(s);
     if let Some((branch, msg)) = body.split_once(": ") {
         let msg = if s.starts_with("WIP on ") {
-            format!("WIP on {branch}: {}", msg.split_once(' ').map(|x| x.1).unwrap_or(msg))
+            format!(
+                "WIP on {branch}: {}",
+                msg.split_once(' ').map(|x| x.1).unwrap_or(msg)
+            )
         } else {
             msg.to_string()
         };
@@ -1339,6 +1654,66 @@ pub fn read_text_lossy(path: &Path) -> Result<String> {
         return Ok("(binary file)\n".into());
     }
     Ok(String::from_utf8_lossy(&bytes).into_owned())
+}
+
+fn normalize_eol(b: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'\r' && b.get(i + 1) == Some(&b'\n') {
+            i += 1;
+            continue;
+        }
+        out.push(b[i]);
+        i += 1;
+    }
+    out
+}
+
+/// True when `new` is mostly `old` (half or more of the lines in common).
+pub fn similar_content(old: &[u8], new: &[u8]) -> bool {
+    let (old, new) = (normalize_eol(old), normalize_eol(new));
+    if old == new {
+        return true;
+    }
+    if old.contains(&0) || new.contains(&0) {
+        return false;
+    }
+    let mut counts: HashMap<&[u8], i32> = HashMap::new();
+    let old_lines: Vec<&[u8]> = old.split(|b| *b == b'\n').collect();
+    let new_lines: Vec<&[u8]> = new.split(|b| *b == b'\n').collect();
+    for l in &old_lines {
+        *counts.entry(l).or_default() += 1;
+    }
+    let mut common = 0;
+    for l in &new_lines {
+        if let Some(c) = counts.get_mut(l) {
+            if *c > 0 {
+                *c -= 1;
+                common += 1;
+            }
+        }
+    }
+    common * 2 >= (old_lines.len() + new_lines.len()) / 2
+}
+
+/// A diff with every line unchanged, for a file that only moved.
+pub fn synthetic_same_diff(old_path: &str, path: &str, content: &str) -> String {
+    let lines: Vec<&str> = content.lines().collect();
+    let mut s = format!("diff --git a/{old_path} b/{path}\nsimilarity index 100%\nrename from {old_path}\nrename to {path}\n");
+    if lines.is_empty() {
+        return s;
+    }
+    s.push_str(&format!(
+        "--- a/{old_path}\n+++ b/{path}\n@@ -1,{n} +1,{n} @@\n",
+        n = lines.len()
+    ));
+    for l in lines {
+        s.push(' ');
+        s.push_str(l);
+        s.push('\n');
+    }
+    s
 }
 
 pub fn synthetic_added_diff(path: &str, content: &str) -> String {
@@ -1360,4 +1735,17 @@ pub fn config_dir() -> PathBuf {
     dirs::config_dir()
         .unwrap_or_else(std::env::temp_dir)
         .join("gitone")
+}
+
+#[cfg(test)]
+mod move_tests {
+    use super::*;
+
+    #[test]
+    fn similar_content_detects_moves() {
+        assert!(similar_content(b"a\nb\nc\n", b"a\r\nb\r\nc\r\n"));
+        assert!(similar_content(b"a\nb\nc\nd\n", b"a\nb\nc\nd\ne\n"));
+        assert!(!similar_content(b"a\nb\nc\nd\n", b"w\nx\ny\nz\n"));
+        assert!(!similar_content(b"a\0b", b"a\0c"));
+    }
 }

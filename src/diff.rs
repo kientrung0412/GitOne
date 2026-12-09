@@ -101,12 +101,20 @@ pub fn parse(diff: &str) -> FileDiff {
             let left = removed.get(i).map(|(no, t)| Side {
                 no: Some(*no),
                 text: t.clone(),
-                kind: if both && i < added.len() { LineKind::Changed } else { LineKind::Removed },
+                kind: if both && i < added.len() {
+                    LineKind::Changed
+                } else {
+                    LineKind::Removed
+                },
             });
             let right = added.get(i).map(|(no, t)| Side {
                 no: Some(*no),
                 text: t.clone(),
-                kind: if both && i < removed.len() { LineKind::Changed } else { LineKind::Added },
+                kind: if both && i < removed.len() {
+                    LineKind::Changed
+                } else {
+                    LineKind::Added
+                },
             });
             out.split.push(SplitRow {
                 left: left.unwrap_or_else(Side::filler),
@@ -146,8 +154,18 @@ pub fn parse(diff: &str) -> FileDiff {
             let mut parts = line.split_whitespace().skip(1);
             let o = parts.next().unwrap_or("-0");
             let n = parts.next().unwrap_or("+0");
-            old_no = o.trim_start_matches('-').split(',').next().and_then(|x| x.parse().ok()).unwrap_or(0);
-            new_no = n.trim_start_matches('+').split(',').next().and_then(|x| x.parse().ok()).unwrap_or(0);
+            old_no = o
+                .trim_start_matches('-')
+                .split(',')
+                .next()
+                .and_then(|x| x.parse().ok())
+                .unwrap_or(0);
+            new_no = n
+                .trim_start_matches('+')
+                .split(',')
+                .next()
+                .and_then(|x| x.parse().ok())
+                .unwrap_or(0);
             if old_no == 0 {
                 old_no = 1;
             }
@@ -157,11 +175,25 @@ pub fn parse(diff: &str) -> FileDiff {
             if !first_hunk {
                 let text = line.to_string();
                 out.split.push(SplitRow {
-                    left: Side { no: None, text: text.clone(), kind: LineKind::Hunk },
-                    right: Side { no: None, text: text.clone(), kind: LineKind::Hunk },
+                    left: Side {
+                        no: None,
+                        text: text.clone(),
+                        kind: LineKind::Hunk,
+                    },
+                    right: Side {
+                        no: None,
+                        text: text.clone(),
+                        kind: LineKind::Hunk,
+                    },
                     change: None,
                 });
-                out.unified.push(UnifiedRow { old_no: None, new_no: None, text, kind: LineKind::Hunk, change: None });
+                out.unified.push(UnifiedRow {
+                    old_no: None,
+                    new_no: None,
+                    text,
+                    kind: LineKind::Hunk,
+                    change: None,
+                });
             }
             first_hunk = false;
             continue;
@@ -190,8 +222,16 @@ pub fn parse(diff: &str) -> FileDiff {
         } else if let Some(rest) = line.strip_prefix(' ') {
             flush(&mut out, &mut removed, &mut added, old_no, new_no);
             out.split.push(SplitRow {
-                left: Side { no: Some(old_no), text: rest.to_string(), kind: LineKind::Context },
-                right: Side { no: Some(new_no), text: rest.to_string(), kind: LineKind::Context },
+                left: Side {
+                    no: Some(old_no),
+                    text: rest.to_string(),
+                    kind: LineKind::Context,
+                },
+                right: Side {
+                    no: Some(new_no),
+                    text: rest.to_string(),
+                    kind: LineKind::Context,
+                },
                 change: None,
             });
             out.unified.push(UnifiedRow {

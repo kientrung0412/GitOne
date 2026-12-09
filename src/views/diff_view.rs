@@ -47,12 +47,22 @@ fn side_cell(side: &Side, gutter_w: f32) -> impl IntoElement {
                 .min_w_0()
                 .overflow_hidden()
                 .whitespace_nowrap()
-                .text_color(if side.kind == LineKind::Hunk { theme::text_faint() } else { theme::text() })
+                .text_color(if side.kind == LineKind::Hunk {
+                    theme::text_faint()
+                } else {
+                    theme::text()
+                })
                 .child(ui::display_line(&side.text)),
         )
 }
 
-pub fn render_diff(d: &FileDiff, unified: bool, left_title: &str, right_title: &str, id: &'static str) -> AnyElement {
+pub fn render_diff(
+    d: &FileDiff,
+    unified: bool,
+    left_title: &str,
+    right_title: &str,
+    id: &'static str,
+) -> AnyElement {
     if d.binary {
         return div()
             .flex()
@@ -93,9 +103,21 @@ pub fn render_diff(d: &FileDiff, unified: bool, left_title: &str, right_title: &
             .border_color(theme::border())
             .text_size(px(11.5))
             .text_color(theme::text_muted())
-            .child(div().flex_1().pl(px(gutter)).child(SharedString::from(l.to_string())))
+            .child(
+                div()
+                    .flex_1()
+                    .pl(px(gutter))
+                    .child(SharedString::from(l.to_string())),
+            )
             .when_some(r.map(|s| s.to_string()), |d, r| {
-                d.child(div().flex_1().pl(px(gutter)).border_l_1().border_color(theme::border()).child(r))
+                d.child(
+                    div()
+                        .flex_1()
+                        .pl(px(gutter))
+                        .border_l_1()
+                        .border_color(theme::border())
+                        .child(r),
+                )
             })
     };
 
@@ -130,16 +152,44 @@ pub fn render_diff(d: &FileDiff, unified: bool, left_title: &str, right_title: &
                                 .h(px(ROW_H))
                                 .items_center()
                                 .when_some(bg, |d, c| d.bg(c))
-                                .child(div().w(px(gutter - 10.)).flex_none().flex().justify_end().pr(px(8.)).text_color(theme::text_faint()).child(r.old_no.map(|n| n.to_string()).unwrap_or_default()))
-                                .child(div().w(px(gutter - 10.)).flex_none().flex().justify_end().pr(px(8.)).text_color(theme::text_faint()).child(r.new_no.map(|n| n.to_string()).unwrap_or_default()))
-                                .child(div().w(px(16.)).flex_none().text_color(sign_color).child(sign))
+                                .child(
+                                    div()
+                                        .w(px(gutter - 10.))
+                                        .flex_none()
+                                        .flex()
+                                        .justify_end()
+                                        .pr(px(8.))
+                                        .text_color(theme::text_faint())
+                                        .child(r.old_no.map(|n| n.to_string()).unwrap_or_default()),
+                                )
+                                .child(
+                                    div()
+                                        .w(px(gutter - 10.))
+                                        .flex_none()
+                                        .flex()
+                                        .justify_end()
+                                        .pr(px(8.))
+                                        .text_color(theme::text_faint())
+                                        .child(r.new_no.map(|n| n.to_string()).unwrap_or_default()),
+                                )
+                                .child(
+                                    div()
+                                        .w(px(16.))
+                                        .flex_none()
+                                        .text_color(sign_color)
+                                        .child(sign),
+                                )
                                 .child(
                                     div()
                                         .flex_1()
                                         .min_w_0()
                                         .overflow_hidden()
                                         .whitespace_nowrap()
-                                        .text_color(if r.kind == LineKind::Hunk { theme::text_faint() } else { theme::text() })
+                                        .text_color(if r.kind == LineKind::Hunk {
+                                            theme::text_faint()
+                                        } else {
+                                            theme::text()
+                                        })
                                         .child(ui::display_line(&r.text)),
                                 )
                         })
