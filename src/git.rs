@@ -1,0 +1,1161 @@
+//! Thin layer over the `git` command line.
+//!
+//! Every operation shells out to `git`, which keeps behaviour identical to the
+//! user's own git (hooks, credential helpers, config) on Windows and Linux.
+
+use anyhow::{anyhow, bail, Context as _, Result};
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+
+const FS: char = '\u{1f}';
+const RS: char = '\u{1e}';
+
+#[derive(Clone, Debug)]
+pub struct Repo {
+    pub root: PathBuf,
+    pub git_dir: PathBuf,
+}
+
+#[derive(Clone, Debug, Default)]
+#[allow(dead_code)]
+pub struct CommitInfo {
+    pub hash: String,
+    pub parents: Vec<String>,
+    pub author: String,
+    pub email: String,
+    pub time: i64,
+    pub subject: String,
+    pub refs: Vec<RefLabel>,
+}
+
+impl CommitInfo {
+    pub fn short(&self) -> &str {
+        &self.hash[..self.hash.len().min(7)]
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RefKind {
+    Head,
+    Local,
+    Remote,
+    Tag,
+}
+
+#[derive(Clone, Debug)]
+pub struct RefLabel {
+    pub name: String,
+    pub kind: RefKind,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct BranchInfo {
+    pub name: String,
+    pub is_head: bool,
+    pub upstream: Option<String>,
+    pub ahead: u32,
+    pub behind: u32,
+    pub time: i64,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct Branches {
+    pub local: Vec<BranchInfo>,
+    pub remote: Vec<BranchInfo>,
+    pub tags: Vec<String>,
+    pub remotes: Vec<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FileStatus {
+    Added,
+    Modified,
+    Deleted,
+    Renamed,
+    Copied,
+    Untracked,
+    Conflicted,
+    TypeChanged,
+}
+
+impl FileStatus {
+    pub fn letter(self) -> &'static str {
+        match self {
+            FileStatus::Added => "A",
+            FileStatus::Modified => "M",
+            FileStatus::Deleted => "D",
+            FileStatus::Renamed => "R",
+            FileStatus::Copied => "C",
+            FileStatus::Untracked => "?",
+            FileStatus::Conflicted => "U",
+            FileStatus::TypeChanged => "T",
+        }
+    }
+
+    fn from_letter(c: char) -> Option<Self> {
+        Some(match c {
+            'A' => FileStatus::Added,
+            'M' => FileStatus::Modified,
+            'D' => FileStatus::Deleted,
+            'R' => FileStatus::Renamed,
+            'C' => FileStatus::Copied,
+            'T' => FileStatus::TypeChanged,
+            'U' => FileStatus::Conflicted,
+            '?' => FileStatus::Untracked,
+            _ => return None,
+        })
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct ChangedFile {
+    pub path: String,
+    pub old_path: Option<String>,
+    pub status: FileStatus,
+}
+
+#[derive(Clone, Debug)]
+#[allow(dead_code)]
+pub struct StashEntry {
+    pub index: usize,
+    pub reference: String,
+    pub message: String,
+    pub branch: String,
+    pub time: i64,
+    pub files: usize,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OpState {
+    None,
+    Merging,
+    Rebasing,
+    CherryPicking,
+    Reverting,
+}
+
+impl OpState {
+    pub fn label(self) -> &'static str {
+        match self {
+            OpState::None => "",
+            OpState::Merging => "merging",
+            OpState::Rebasing => "rebasing",
+            OpState::CherryPicking => "cherry-picking",
+            OpState::Reverting => "reverting",
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct LogFilter {
+    pub revision: Option<String>,
+    pub author: Option<String>,
+    pub since: Option<String>,
+    pub path: Option<String>,
+    pub limit: usize,
+}
+
+pub struct GitOutput {
+    pub ok: bool,
+    pub stdout: String,
+    pub stderr: String,
+}
+
+/// Build a `git` command that never opens a console window on Windows and never
+/// blocks waiting for a terminal prompt.
+pub fn git_command() -> Command {
+    let mut cmd = Command::new("git");
+    cmd.env("GIT_TERMINAL_PROMPT", "0")
+        .env("LC_ALL", "C")
+        .env("LANG", "C")
+        .stdin(Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    cmd
+}
+
+/// Quote a path for use inside a shell snippet that git hands to `sh`
+/// (git for Windows ships its own sh, which understands forward slashes).
+pub fn sh_quote_path(p: &Path) -> String {
+    let s = p.to_string_lossy().replace('\\', "/");
+    format!("'{}'", s.replace('\'', "'\\''"))
+}
+
+impl Repo {
+    pub fn open(path: &Path) -> Result<Repo> {
+        let out = git_command()
+            .current_dir(path)
+            .args(["rev-parse", "--show-toplevel", "--absolute-git-dir"])
+            .output()
+            .context("could not run git; is it installed and on PATH?")?;
+        if !out.status.success() {
+            bail!("{} is not a git repository", path.display());
+        }
+        let text = String::from_utf8_lossy(&out.stdout);
+        let mut lines = text.lines();
+        let root = lines.next().ok_or_else(|| anyhow!("unexpected git output"))?;
+        let git_dir = lines.next().ok_or_else(|| anyhow!("unexpected git output"))?;
+        Ok(Repo {
+            root: PathBuf::from(root.trim()),
+            git_dir: PathBuf::from(git_dir.trim()),
+        })
+    }
+
+    pub fn name(&self) -> String {
+        self.root
+            .file_name()
+            .map(|s| s.to_string_lossy().to_string())
+            .unwrap_or_else(|| self.root.display().to_string())
+    }
+
+    pub fn cmd(&self) -> Command {
+        let mut c = git_command();
+        c.current_dir(&self.root)
+            .arg("-c")
+            .arg("core.quotepath=false")
+            .arg("-c")
+            .arg("color.ui=false");
+        c
+    }
+
+    pub fn run_raw<I, S>(&self, args: I) -> Result<GitOutput>
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<std::ffi::OsStr>,
+    {
+        self.run_with(args, &[])
+    }
+
+    pub fn run_with<I, S>(&self, args: I, env: &[(&str, String)]) -> Result<GitOutput>
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<std::ffi::OsStr>,
+    {
+        let mut c = self.cmd();
+        c.args(args);
+        for (k, v) in env {
+            c.env(k, v);
+        }
+        let out = c.output().context("failed to run git")?;
+        Ok(GitOutput {
+            ok: out.status.success(),
+            stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
+            stderr: String::from_utf8_lossy(&out.stderr).into_owned(),
+        })
+    }
+
+    /// Run git and return stdout, or an error carrying git's message.
+    pub fn run<I, S>(&self, args: I) -> Result<String>
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<std::ffi::OsStr>,
+    {
+        let out = self.run_raw(args)?;
+        if out.ok {
+            Ok(out.stdout)
+        } else {
+            Err(anyhow!(error_text(&out)))
+        }
+    }
+
+    pub fn run_env<I, S>(&self, args: I, env: &[(&str, String)]) -> Result<String>
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<std::ffi::OsStr>,
+    {
+        let out = self.run_with(args, env)?;
+        if out.ok {
+            Ok(out.stdout)
+        } else {
+            Err(anyhow!(error_text(&out)))
+        }
+    }
+
+    // ----------------------------------------------------------------- state
+
+    pub fn head_branch(&self) -> Option<String> {
+        self.run(["symbolic-ref", "--quiet", "--short", "HEAD"])
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+    }
+
+    pub fn head_hash(&self) -> Option<String> {
+        self.run(["rev-parse", "--verify", "--quiet", "HEAD"])
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+    }
+
+    pub fn op_state(&self) -> OpState {
+        let g = &self.git_dir;
+        if g.join("rebase-merge").exists() || g.join("rebase-apply").exists() {
+            OpState::Rebasing
+        } else if g.join("MERGE_HEAD").exists() {
+            OpState::Merging
+        } else if g.join("CHERRY_PICK_HEAD").exists() {
+            OpState::CherryPicking
+        } else if g.join("REVERT_HEAD").exists() {
+            OpState::Reverting
+        } else {
+            OpState::None
+        }
+    }
+
+    /// Name of the branch being merged in, when a merge is in progress.
+    pub fn merge_source(&self) -> Option<String> {
+        let msg = std::fs::read_to_string(self.git_dir.join("MERGE_MSG")).ok()?;
+        let first = msg.lines().next()?;
+        let start = first.find('\'')? + 1;
+        let end = first[start..].find('\'')? + start;
+        Some(first[start..end].to_string())
+    }
+
+    pub fn rebase_onto(&self) -> Option<String> {
+        for dir in ["rebase-merge", "rebase-apply"] {
+            if let Ok(s) = std::fs::read_to_string(self.git_dir.join(dir).join("onto")) {
+                let h = s.trim().to_string();
+                let name = self
+                    .run(["name-rev", "--name-only", "--exclude=refs/tags/*", &h])
+                    .ok()
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty() && s != "undefined");
+                return Some(name.unwrap_or_else(|| h[..h.len().min(7)].to_string()));
+            }
+        }
+        None
+    }
+
+    pub fn rebase_head_name(&self) -> Option<String> {
+        for dir in ["rebase-merge", "rebase-apply"] {
+            if let Ok(s) = std::fs::read_to_string(self.git_dir.join(dir).join("head-name")) {
+                return Some(s.trim().trim_start_matches("refs/heads/").to_string());
+            }
+        }
+        None
+    }
+
+    // ------------------------------------------------------------- branches
+
+    pub fn branches(&self) -> Result<Branches> {
+        let mut out = Branches::default();
+        let text = self.run([
+            "for-each-ref",
+            "--format=%(HEAD)\u{1f}%(refname)\u{1f}%(refname:short)\u{1f}%(upstream:short)\u{1f}%(upstream:track,nobracket)\u{1f}%(committerdate:unix)",
+            "refs/heads",
+            "refs/remotes",
+            "refs/tags",
+        ])?;
+        for line in text.lines() {
+            let f: Vec<&str> = line.split(FS).collect();
+            if f.len() < 6 {
+                continue;
+            }
+            let full = f[1];
+            let short = f[2].to_string();
+            let time = f[5].trim().parse().unwrap_or(0);
+            if full.starts_with("refs/heads/") {
+                let (ahead, behind) = parse_track(f[4]);
+                out.local.push(BranchInfo {
+                    name: short,
+                    is_head: f[0] == "*",
+                    upstream: Some(f[3].to_string()).filter(|s| !s.is_empty()),
+                    ahead,
+                    behind,
+                    time,
+                });
+            } else if full.starts_with("refs/remotes/") {
+                if full.ends_with("/HEAD") {
+                    continue;
+                }
+                out.remote.push(BranchInfo {
+                    name: short,
+                    time,
+                    ..Default::default()
+                });
+            } else if full.starts_with("refs/tags/") {
+                out.tags.push(short);
+            }
+        }
+        out.tags.reverse();
+        if let Ok(r) = self.run(["remote"]) {
+            out.remotes = r.lines().map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect();
+        }
+        Ok(out)
+    }
+
+    /// Branches recently checked out, most recent first (from the reflog).
+    pub fn recent_branches(&self, limit: usize) -> Vec<String> {
+        let text = self
+            .run(["reflog", "show", "--format=%gs", "-n", "200", "HEAD"])
+            .unwrap_or_default();
+        let mut out: Vec<String> = Vec::new();
+        for line in text.lines() {
+            if let Some(rest) = line.strip_prefix("checkout: moving from ") {
+                if let Some((from, _to)) = rest.split_once(" to ") {
+                    let from = from.trim().to_string();
+                    if !out.contains(&from) && from.len() < 100 && !looks_like_hash(&from) {
+                        out.push(from);
+                    }
+                }
+            }
+            if out.len() >= limit + 1 {
+                break;
+            }
+        }
+        out
+    }
+
+    // ------------------------------------------------------------------ log
+
+    pub fn log(&self, filter: &LogFilter) -> Result<Vec<CommitInfo>> {
+        let limit = if filter.limit == 0 { 3000 } else { filter.limit };
+        let mut args: Vec<String> = vec![
+            "log".into(),
+            "--date-order".into(),
+            format!("-n{limit}"),
+            "--decorate=full".into(),
+            format!("--format=%H{FS}%P{FS}%an{FS}%ae{FS}%at{FS}%s{FS}%D{RS}"),
+        ];
+        match &filter.revision {
+            Some(r) => args.push(r.clone()),
+            None => {
+                args.push("--branches".into());
+                args.push("--remotes".into());
+                args.push("--tags".into());
+                args.push("HEAD".into());
+            }
+        }
+        if let Some(a) = &filter.author {
+            args.push(format!("--author={a}"));
+        }
+        if let Some(s) = &filter.since {
+            args.push(format!("--since={s}"));
+        }
+        args.push("--".into());
+        if let Some(p) = &filter.path {
+            args.push(p.clone());
+        }
+        let out = self.run_raw(&args)?;
+        if !out.ok {
+            // Empty repository: no HEAD yet.
+            if out.stderr.contains("does not have any commits") || out.stderr.contains("unknown revision") {
+                return Ok(Vec::new());
+            }
+            bail!(error_text(&out));
+        }
+        let mut commits = Vec::new();
+        for rec in out.stdout.split(RS) {
+            let rec = rec.trim_start_matches('\n');
+            if rec.is_empty() {
+                continue;
+            }
+            let f: Vec<&str> = rec.split(FS).collect();
+            if f.len() < 7 {
+                continue;
+            }
+            commits.push(CommitInfo {
+                hash: f[0].to_string(),
+                parents: f[1].split_whitespace().map(String::from).collect(),
+                author: f[2].to_string(),
+                email: f[3].to_string(),
+                time: f[4].parse().unwrap_or(0),
+                subject: f[5].to_string(),
+                refs: parse_refs(f[6]),
+            });
+        }
+        Ok(commits)
+    }
+
+    pub fn authors(&self) -> Vec<String> {
+        let text = self
+            .run(["log", "--all", "-n", "2000", "--format=%an"])
+            .unwrap_or_default();
+        let mut counts: HashMap<String, usize> = HashMap::new();
+        for l in text.lines() {
+            *counts.entry(l.to_string()).or_default() += 1;
+        }
+        let mut v: Vec<(String, usize)> = counts.into_iter().collect();
+        v.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+        v.into_iter().map(|(a, _)| a).take(30).collect()
+    }
+
+    pub fn commit_message(&self, rev: &str) -> Result<String> {
+        Ok(self.run(["log", "-1", "--format=%B", rev])?.trim_end().to_string())
+    }
+
+    pub fn commit_files(&self, rev: &str) -> Result<Vec<ChangedFile>> {
+        let text = self.run([
+            "show",
+            "--format=",
+            "--name-status",
+            "-z",
+            "-M",
+            "--first-parent",
+            "-m",
+            rev,
+        ])?;
+        Ok(parse_name_status_z(&text))
+    }
+
+    pub fn branches_containing(&self, rev: &str) -> Vec<String> {
+        self.run(["branch", "--contains", rev, "--format=%(refname:short)"])
+            .unwrap_or_default()
+            .lines()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .collect()
+    }
+
+    // --------------------------------------------------------------- status
+
+    pub fn status(&self) -> Result<Vec<ChangedFile>> {
+        let text = self.run(["status", "--porcelain=v1", "-z", "-uall"])?;
+        let mut out = Vec::new();
+        let mut parts = text.split('\0');
+        while let Some(entry) = parts.next() {
+            if entry.len() < 4 {
+                continue;
+            }
+            let x = entry.as_bytes()[0] as char;
+            let y = entry.as_bytes()[1] as char;
+            let path = entry[3..].to_string();
+            let status = if x == '?' {
+                FileStatus::Untracked
+            } else if x == 'U' || y == 'U' || (x == 'A' && y == 'A') || (x == 'D' && y == 'D') {
+                FileStatus::Conflicted
+            } else if x == 'R' || y == 'R' {
+                FileStatus::Renamed
+            } else if x == 'A' {
+                FileStatus::Added
+            } else if x == 'D' || y == 'D' {
+                FileStatus::Deleted
+            } else {
+                FileStatus::Modified
+            };
+            let old_path = if x == 'R' || x == 'C' {
+                parts.next().map(String::from)
+            } else {
+                None
+            };
+            out.push(ChangedFile {
+                path,
+                old_path,
+                status,
+            });
+        }
+        Ok(out)
+    }
+
+    pub fn conflicted_files(&self) -> Vec<String> {
+        self.run(["diff", "--name-only", "--diff-filter=U", "-z"])
+            .unwrap_or_default()
+            .split('\0')
+            .filter(|s| !s.is_empty())
+            .map(String::from)
+            .collect()
+    }
+
+    // ----------------------------------------------------------------- diff
+
+    /// Full-context diff of one working-tree file against HEAD.
+    pub fn working_diff(&self, file: &ChangedFile, ignore_ws: bool) -> Result<String> {
+        if file.status == FileStatus::Untracked {
+            let full = self.root.join(&file.path);
+            let content = read_text_lossy(&full)?;
+            return Ok(synthetic_added_diff(&file.path, &content));
+        }
+        let mut args: Vec<String> = vec!["diff".into(), "--no-ext-diff".into(), "-U100000".into()];
+        if ignore_ws {
+            args.push("-w".into());
+        }
+        if self.head_hash().is_some() {
+            args.push("HEAD".into());
+        } else {
+            args.push("--cached".into());
+        }
+        args.push("--".into());
+        if let Some(old) = &file.old_path {
+            args.push(old.clone());
+        }
+        args.push(file.path.clone());
+        self.run(&args)
+    }
+
+    pub fn diff_revs(&self, from: &str, to: Option<&str>, path: &str, ignore_ws: bool) -> Result<String> {
+        let mut args: Vec<String> = vec!["diff".into(), "--no-ext-diff".into(), "-U100000".into(), "-M".into()];
+        if ignore_ws {
+            args.push("-w".into());
+        }
+        args.push(from.into());
+        if let Some(t) = to {
+            args.push(t.into());
+        }
+        args.push("--".into());
+        args.push(path.into());
+        self.run(&args)
+    }
+
+    pub fn diff_names(&self, from: &str, to: Option<&str>) -> Result<Vec<ChangedFile>> {
+        let mut args: Vec<String> = vec!["diff".into(), "--name-status".into(), "-z".into(), "-M".into(), from.into()];
+        if let Some(t) = to {
+            args.push(t.into());
+        }
+        Ok(parse_name_status_z(&self.run(&args)?))
+    }
+
+    /// Diff of one file in a commit against its first parent.
+    pub fn commit_file_diff(&self, rev: &str, path: &str, ignore_ws: bool) -> Result<String> {
+        let parent = format!("{rev}^");
+        let has_parent = self.run(["rev-parse", "--verify", "--quiet", &parent]).is_ok();
+        if has_parent {
+            self.diff_revs(&parent, Some(rev), path, ignore_ws)
+        } else {
+            let content = self.run(["show", &format!("{rev}:{path}")]).unwrap_or_default();
+            Ok(synthetic_added_diff(path, &content))
+        }
+    }
+
+    // -------------------------------------------------------------- commits
+
+    pub fn commit(&self, message: &str, paths: &[String], amend: bool) -> Result<String> {
+        if !paths.is_empty() {
+            let mut add: Vec<String> = vec!["add".into(), "-A".into(), "--".into()];
+            add.extend(paths.iter().cloned());
+            self.run(&add)?;
+        }
+        let msg_file = self.git_dir.join("GITLANE_COMMIT_MSG");
+        std::fs::write(&msg_file, message)?;
+        let mut args: Vec<String> = vec!["commit".into(), "-F".into(), msg_file.to_string_lossy().into()];
+        if amend {
+            args.push("--amend".into());
+        }
+        // In the middle of a merge git refuses a partial commit; commit everything staged.
+        if !paths.is_empty() && self.op_state() == OpState::None {
+            args.push("--".into());
+            args.extend(paths.iter().cloned());
+        }
+        let r = self.run(&args);
+        let _ = std::fs::remove_file(&msg_file);
+        r
+    }
+
+    pub fn discard(&self, files: &[ChangedFile]) -> Result<()> {
+        let tracked: Vec<String> = files
+            .iter()
+            .filter(|f| f.status != FileStatus::Untracked && f.status != FileStatus::Added)
+            .flat_map(|f| std::iter::once(f.path.clone()).chain(f.old_path.clone()))
+            .collect();
+        let added: Vec<String> = files
+            .iter()
+            .filter(|f| f.status == FileStatus::Added)
+            .map(|f| f.path.clone())
+            .collect();
+        if !added.is_empty() {
+            let mut a: Vec<String> = vec!["rm".into(), "--cached".into(), "-q".into(), "--".into()];
+            a.extend(added.iter().cloned());
+            self.run(&a)?;
+        }
+        if !tracked.is_empty() {
+            let mut a: Vec<String> = vec![
+                "restore".into(),
+                "--staged".into(),
+                "--worktree".into(),
+                "--source=HEAD".into(),
+                "--".into(),
+            ];
+            a.extend(tracked);
+            self.run(&a)?;
+        }
+        for f in files {
+            if f.status == FileStatus::Untracked || f.status == FileStatus::Added {
+                let p = self.root.join(&f.path);
+                let _ = std::fs::remove_file(p);
+            }
+        }
+        Ok(())
+    }
+
+    // ---------------------------------------------------------------- stash
+
+    pub fn stashes(&self) -> Vec<StashEntry> {
+        let text = self
+            .run(["stash", "list", &format!("--format=%gd{FS}%gs{FS}%ct")])
+            .unwrap_or_default();
+        let mut out = Vec::new();
+        for (i, line) in text.lines().enumerate() {
+            let f: Vec<&str> = line.split(FS).collect();
+            if f.len() < 3 {
+                continue;
+            }
+            let (branch, message) = parse_stash_subject(f[1]);
+            out.push(StashEntry {
+                index: i,
+                reference: f[0].to_string(),
+                message,
+                branch,
+                time: f[2].parse().unwrap_or(0),
+                files: 0,
+            });
+        }
+        out
+    }
+
+    pub fn stash_files(&self, reference: &str) -> Vec<ChangedFile> {
+        let mut files = parse_name_status_z(
+            &self
+                .run(["stash", "show", "--name-status", "-z", reference])
+                .unwrap_or_default(),
+        );
+        let untracked_ref = format!("{reference}^3");
+        if self.run(["rev-parse", "--verify", "--quiet", &untracked_ref]).is_ok() {
+            let text = self
+                .run(["ls-tree", "-r", "-z", "--name-only", &untracked_ref])
+                .unwrap_or_default();
+            for p in text.split('\0').filter(|s| !s.is_empty()) {
+                files.push(ChangedFile {
+                    path: p.to_string(),
+                    old_path: None,
+                    status: FileStatus::Untracked,
+                });
+            }
+        }
+        files
+    }
+
+    pub fn stash_file_diff(&self, reference: &str, file: &ChangedFile, ignore_ws: bool) -> Result<String> {
+        if file.status == FileStatus::Untracked {
+            let content = self.run(["show", &format!("{reference}^3:{}", file.path)])?;
+            return Ok(synthetic_added_diff(&file.path, &content));
+        }
+        self.diff_revs(&format!("{reference}^1"), Some(reference), &file.path, ignore_ws)
+    }
+
+    pub fn stash_push(&self, message: &str, keep_index: bool, untracked: bool) -> Result<String> {
+        let mut args: Vec<String> = vec!["stash".into(), "push".into()];
+        if keep_index {
+            args.push("--keep-index".into());
+        }
+        if untracked {
+            args.push("--include-untracked".into());
+        }
+        if !message.trim().is_empty() {
+            args.push("-m".into());
+            args.push(message.trim().into());
+        }
+        self.run(&args)
+    }
+
+    // ------------------------------------------------------------ rebasing
+
+    pub fn merge_base(&self, a: &str, b: &str) -> Option<String> {
+        self.run(["merge-base", a, b]).ok().map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
+    }
+
+    pub fn rev_parse(&self, rev: &str) -> Option<String> {
+        self.run(["rev-parse", "--verify", "--quiet", &format!("{rev}^{{commit}}")])
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+    }
+
+    pub fn commits_between(&self, base: &str, tip: &str) -> Result<Vec<CommitInfo>> {
+        let text = self.run([
+            "log",
+            "--reverse",
+            "--no-merges",
+            &format!("--format=%H{FS}%P{FS}%an{FS}%ae{FS}%at{FS}%s{RS}"),
+            &format!("{base}..{tip}"),
+        ])?;
+        let mut out = Vec::new();
+        for rec in text.split(RS) {
+            let rec = rec.trim_start_matches('\n');
+            let f: Vec<&str> = rec.split(FS).collect();
+            if f.len() < 6 {
+                continue;
+            }
+            out.push(CommitInfo {
+                hash: f[0].into(),
+                parents: f[1].split_whitespace().map(String::from).collect(),
+                author: f[2].into(),
+                email: f[3].into(),
+                time: f[4].parse().unwrap_or(0),
+                subject: f[5].into(),
+                refs: vec![],
+            });
+        }
+        Ok(out)
+    }
+
+    /// Run `git rebase -i` with a todo list we wrote ourselves.
+    ///
+    /// The todo is handed over through GIT_SEQUENCE_EDITOR, which runs this very
+    /// executable in `--sequence-editor` mode to copy the prepared file over git's.
+    pub fn rebase_interactive(&self, onto: &str, upstream: &str, todo: &str) -> Result<String> {
+        let todo_file = self.git_dir.join("GITLANE_REBASE_TODO");
+        std::fs::write(&todo_file, todo)?;
+        let exe = std::env::current_exe()?;
+        let editor = format!(
+            "{} --sequence-editor {}",
+            sh_quote_path(&exe),
+            sh_quote_path(&todo_file)
+        );
+        let mut args: Vec<String> = vec!["rebase".into(), "-i".into()];
+        if onto != upstream {
+            args.push("--onto".into());
+            args.push(onto.into());
+        }
+        args.push(upstream.into());
+        let r = self.run_env(
+            &args,
+            &[
+                ("GIT_SEQUENCE_EDITOR", editor),
+                ("GIT_EDITOR", "true".into()),
+            ],
+        );
+        let _ = std::fs::remove_file(&todo_file);
+        r
+    }
+
+    /// Change the message of any commit reachable from HEAD.
+    pub fn reword(&self, hash: &str, message: &str) -> Result<String> {
+        let head = self.head_hash().unwrap_or_default();
+        let msg_file = self.git_dir.join(format!("GITLANE_REWORD_{}", &hash[..hash.len().min(12)]));
+        std::fs::write(&msg_file, message)?;
+        let result = if head == hash {
+            self.run(["commit", "--amend", "--allow-empty", "--only", "-F", &msg_file.to_string_lossy()])
+        } else {
+            let commits = self.commits_between(hash, "HEAD")?;
+            let mut todo = String::new();
+            todo.push_str(&format!("pick {hash}\n"));
+            todo.push_str(&format!(
+                "exec git commit --amend --allow-empty --only -F {}\n",
+                sh_quote_path(&msg_file)
+            ));
+            for c in commits {
+                todo.push_str(&format!("pick {}\n", c.hash));
+            }
+            let parent = format!("{hash}^");
+            let upstream = if self.rev_parse(&parent).is_some() { parent } else { "--root".into() };
+            let r = self.rebase_interactive(&upstream, &upstream, &todo);
+            r
+        };
+        let _ = std::fs::remove_file(&msg_file);
+        result
+    }
+
+    pub fn default_branch(&self, branches: &Branches) -> Option<String> {
+        for cand in ["main", "master", "develop", "trunk"] {
+            if branches.local.iter().any(|b| b.name == cand) {
+                return Some(cand.to_string());
+            }
+        }
+        for cand in ["origin/main", "origin/master"] {
+            if branches.remote.iter().any(|b| b.name == cand) {
+                return Some(cand.to_string());
+            }
+        }
+        None
+    }
+
+    // ------------------------------------------------------------ conflicts
+
+    pub fn conflict_stage(&self, stage: u8, path: &str) -> Option<String> {
+        self.run(["show", &format!(":{stage}:{path}")]).ok()
+    }
+}
+
+// --------------------------------------------------------------------- shelf
+
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+pub struct ShelfMeta {
+    pub id: String,
+    pub message: String,
+    pub branch: String,
+    pub time: i64,
+    pub files: Vec<String>,
+}
+
+#[derive(Clone, Debug)]
+pub struct ShelfEntry {
+    pub meta: ShelfMeta,
+    pub dir: PathBuf,
+}
+
+impl Repo {
+    fn shelf_root(&self) -> PathBuf {
+        self.git_dir.join("gitlane").join("shelf")
+    }
+
+    pub fn shelves(&self) -> Vec<ShelfEntry> {
+        let mut out = Vec::new();
+        if let Ok(rd) = std::fs::read_dir(self.shelf_root()) {
+            for e in rd.flatten() {
+                let dir = e.path();
+                if let Ok(text) = std::fs::read_to_string(dir.join("meta.json")) {
+                    if let Ok(meta) = serde_json::from_str::<ShelfMeta>(&text) {
+                        out.push(ShelfEntry { meta, dir });
+                    }
+                }
+            }
+        }
+        out.sort_by(|a, b| b.meta.time.cmp(&a.meta.time));
+        out
+    }
+
+    pub fn shelf_patch(&self, entry: &ShelfEntry) -> String {
+        std::fs::read_to_string(entry.dir.join("changes.patch")).unwrap_or_default()
+    }
+
+    /// Save the changes of `files` (all changes when empty) as a patch, then revert them.
+    pub fn shelve(&self, message: &str, files: &[ChangedFile]) -> Result<()> {
+        let files: Vec<ChangedFile> = if files.is_empty() { self.status()? } else { files.to_vec() };
+        if files.is_empty() {
+            bail!("there are no local changes to shelve");
+        }
+        // Untracked files are made visible to `git diff` with an intent-to-add entry.
+        let untracked: Vec<String> = files
+            .iter()
+            .filter(|f| f.status == FileStatus::Untracked)
+            .map(|f| f.path.clone())
+            .collect();
+        if !untracked.is_empty() {
+            let mut a: Vec<String> = vec!["add".into(), "-N".into(), "--".into()];
+            a.extend(untracked.iter().cloned());
+            self.run(&a)?;
+        }
+        let mut args: Vec<String> = vec!["diff".into(), "--binary".into(), "--no-ext-diff".into()];
+        if self.head_hash().is_some() {
+            args.push("HEAD".into());
+        } else {
+            args.push("--cached".into());
+        }
+        args.push("--".into());
+        for f in &files {
+            if let Some(o) = &f.old_path {
+                args.push(o.clone());
+            }
+            args.push(f.path.clone());
+        }
+        let patch = self.run(&args)?;
+        if patch.trim().is_empty() {
+            bail!("nothing to shelve");
+        }
+        let now = chrono::Local::now();
+        let id = format!("{}", now.timestamp_millis());
+        let dir = self.shelf_root().join(&id);
+        std::fs::create_dir_all(&dir)?;
+        std::fs::write(dir.join("changes.patch"), &patch)?;
+        let meta = ShelfMeta {
+            id,
+            message: if message.trim().is_empty() {
+                format!("Shelved changes ({} files)", files.len())
+            } else {
+                message.trim().to_string()
+            },
+            branch: self.head_branch().unwrap_or_else(|| "HEAD".into()),
+            time: now.timestamp(),
+            files: files.iter().map(|f| f.path.clone()).collect(),
+        };
+        std::fs::write(dir.join("meta.json"), serde_json::to_string_pretty(&meta)?)?;
+        self.discard(&files.iter().map(|f| {
+            let mut f = f.clone();
+            if f.status == FileStatus::Untracked {
+                f.status = FileStatus::Added; // intent-to-add entry must be dropped too
+            }
+            f
+        }).collect::<Vec<_>>())?;
+        Ok(())
+    }
+
+    pub fn unshelve(&self, entry: &ShelfEntry, remove: bool) -> Result<()> {
+        let patch = entry.dir.join("changes.patch");
+        let out = self.run_raw([
+            "apply",
+            "--3way",
+            "--whitespace=nowarn",
+            &patch.to_string_lossy(),
+        ])?;
+        if !out.ok {
+            let out2 = self.run_raw(["apply", "--whitespace=nowarn", &patch.to_string_lossy()])?;
+            if !out2.ok {
+                bail!(error_text(&out));
+            }
+        }
+        // `apply --3way` stages the result; leave the changes unstaged like a normal edit.
+        let _ = self.run(["reset", "-q"]);
+        if remove {
+            std::fs::remove_dir_all(&entry.dir)?;
+        }
+        Ok(())
+    }
+
+    pub fn delete_shelf(&self, entry: &ShelfEntry) -> Result<()> {
+        std::fs::remove_dir_all(&entry.dir)?;
+        Ok(())
+    }
+}
+
+// ------------------------------------------------------------------ helpers
+
+pub fn error_text(out: &GitOutput) -> String {
+    let mut s = out.stderr.trim().to_string();
+    if s.is_empty() {
+        s = out.stdout.trim().to_string();
+    }
+    let lines: Vec<&str> = s
+        .lines()
+        .filter(|l| !l.starts_with("hint:"))
+        .collect();
+    let s = lines.join("\n");
+    if s.is_empty() {
+        "git command failed".into()
+    } else {
+        s
+    }
+}
+
+fn looks_like_hash(s: &str) -> bool {
+    s.len() >= 7 && s.chars().all(|c| c.is_ascii_hexdigit())
+}
+
+fn parse_track(s: &str) -> (u32, u32) {
+    let mut ahead = 0;
+    let mut behind = 0;
+    for part in s.split(',') {
+        let part = part.trim();
+        if let Some(n) = part.strip_prefix("ahead ") {
+            ahead = n.trim().parse().unwrap_or(0);
+        } else if let Some(n) = part.strip_prefix("behind ") {
+            behind = n.trim().parse().unwrap_or(0);
+        }
+    }
+    (ahead, behind)
+}
+
+fn parse_refs(s: &str) -> Vec<RefLabel> {
+    let mut out = Vec::new();
+    for part in s.split(", ") {
+        let part = part.trim();
+        if part.is_empty() {
+            continue;
+        }
+        if let Some(rest) = part.strip_prefix("HEAD -> ") {
+            out.push(RefLabel {
+                name: rest.trim_start_matches("refs/heads/").to_string(),
+                kind: RefKind::Head,
+            });
+        } else if part == "HEAD" {
+            out.push(RefLabel {
+                name: "HEAD".into(),
+                kind: RefKind::Head,
+            });
+        } else if let Some(t) = part.strip_prefix("tag: ") {
+            out.push(RefLabel {
+                name: t.trim_start_matches("refs/tags/").to_string(),
+                kind: RefKind::Tag,
+            });
+        } else if let Some(b) = part.strip_prefix("refs/heads/") {
+            out.push(RefLabel {
+                name: b.to_string(),
+                kind: RefKind::Local,
+            });
+        } else if let Some(r) = part.strip_prefix("refs/remotes/") {
+            if r.ends_with("/HEAD") {
+                continue;
+            }
+            out.push(RefLabel {
+                name: r.to_string(),
+                kind: RefKind::Remote,
+            });
+        } else if part.starts_with("refs/stash") {
+            continue;
+        } else {
+            out.push(RefLabel {
+                name: part.to_string(),
+                kind: RefKind::Local,
+            });
+        }
+    }
+    out
+}
+
+pub fn parse_name_status_z(text: &str) -> Vec<ChangedFile> {
+    let mut out = Vec::new();
+    let mut it = text.split('\0').filter(|s| !s.is_empty());
+    while let Some(code) = it.next() {
+        let c = code.chars().next().unwrap_or('M');
+        let status = FileStatus::from_letter(c).unwrap_or(FileStatus::Modified);
+        if matches!(status, FileStatus::Renamed | FileStatus::Copied) {
+            let old = it.next().unwrap_or_default().to_string();
+            let new = it.next().unwrap_or_default().to_string();
+            out.push(ChangedFile {
+                path: new,
+                old_path: Some(old),
+                status,
+            });
+        } else if let Some(p) = it.next() {
+            if out.iter().any(|f: &ChangedFile| f.path == p) {
+                continue;
+            }
+            out.push(ChangedFile {
+                path: p.to_string(),
+                old_path: None,
+                status,
+            });
+        }
+    }
+    out
+}
+
+fn parse_stash_subject(s: &str) -> (String, String) {
+    // "WIP on branch: abc123 subject" or "On branch: message"
+    let body = s
+        .strip_prefix("WIP on ")
+        .or_else(|| s.strip_prefix("On "))
+        .unwrap_or(s);
+    if let Some((branch, msg)) = body.split_once(": ") {
+        let msg = if s.starts_with("WIP on ") {
+            format!("WIP on {branch}: {}", msg.split_once(' ').map(|x| x.1).unwrap_or(msg))
+        } else {
+            msg.to_string()
+        };
+        (branch.to_string(), msg)
+    } else {
+        (String::new(), s.to_string())
+    }
+}
+
+pub fn read_text_lossy(path: &Path) -> Result<String> {
+    let bytes = std::fs::read(path)?;
+    if bytes.iter().take(8000).any(|b| *b == 0) {
+        return Ok("(binary file)\n".into());
+    }
+    Ok(String::from_utf8_lossy(&bytes).into_owned())
+}
+
+pub fn synthetic_added_diff(path: &str, content: &str) -> String {
+    let lines: Vec<&str> = content.lines().collect();
+    let mut s = format!(
+        "diff --git a/{path} b/{path}\nnew file\n--- /dev/null\n+++ b/{path}\n@@ -0,0 +1,{} @@\n",
+        lines.len()
+    );
+    for l in lines {
+        s.push('+');
+        s.push_str(l);
+        s.push('\n');
+    }
+    s
+}
+
+/// Locate the user's settings directory.
+pub fn config_dir() -> PathBuf {
+    dirs::config_dir()
+        .unwrap_or_else(std::env::temp_dir)
+        .join("gitlane")
+}

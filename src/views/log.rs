@@ -1,0 +1,707 @@
+//! Log & branch graph screen.
+
+use gpui::{
+    canvas, div, point, prelude::*, px, uniform_list, AnyElement, Bounds, Context, MouseButton,
+    MouseDownEvent, PathBuilder, Pixels, ScrollStrategy, Window,
+};
+
+use crate::app::{Act, CommitDetail, MenuItem, Workspace};
+use crate::git::{CommitInfo, RefKind};
+use crate::graph::{GraphRow, Pos};
+use crate::theme;
+use crate::ui::{self, Btn};
+
+const ROW_H: f32 = 28.;
+const LANE_W: f32 = 16.;
+const GRAPH_PAD: f32 = 14.;
+
+impl Workspace {
+    pub fn apply_search(&mut self, cx: &mut Context<Self>) {
+        let q = self.search.read(cx).text().trim().to_lowercase();
+        self.log_rows = if q.is_empty() {
+            (0..self.snap.commits.len()).collect()
+        } else {
+            self.snap
+                .commits
+                .iter()
+                .enumerate()
+                .filter(|(_, c)| {
+                    c.hash.starts_with(&q)
+                        || c.subject.to_lowercase().contains(&q)
+                        || c.author.to_lowercase().contains(&q)
+                        || c.refs.iter().any(|r| r.name.to_lowercase().contains(&q))
+                })
+                .map(|(i, _)| i)
+                .collect()
+        };
+        cx.notify();
+    }
+
+    pub fn load_log_detail(&mut self) {
+        let Some(hash) = self.log_sel.clone() else {
+            self.log_detail = None;
+            return;
+        };
+        if self.log_detail.as_ref().map(|d| d.hash == hash).unwrap_or(false) {
+            return;
+        }
+        let Some(repo) = &self.repo else { return };
+        self.log_detail = Some(CommitDetail {
+            hash: hash.clone(),
+            message: repo.commit_message(&hash).unwrap_or_default(),
+            files: repo.commit_files(&hash).unwrap_or_default(),
+            branches: repo.branches_containing(&hash),
+        });
+    }
+
+    fn select_commit(&mut self, hash: String, cx: &mut Context<Self>) {
+        self.log_sel = Some(hash);
+        self.load_log_detail();
+        cx.notify();
+    }
+
+    fn move_log_selection(&mut self, delta: i32, cx: &mut Context<Self>) {
+        if self.log_rows.is_empty() {
+            return;
+        }
+        let cur = self
+            .log_sel
+            .as_ref()
+            .and_then(|h| self.log_rows.iter().position(|&i| &self.snap.commits[i].hash == h))
+            .unwrap_or(0) as i32;
+        let next = (cur + delta).clamp(0, self.log_rows.len() as i32 - 1) as usize;
+        let hash = self.snap.commits[self.log_rows[next]].hash.clone();
+        self.log_scroll.scroll_to_item(next, ScrollStrategy::Center);
+        self.select_commit(hash, cx);
+    }
+
+    pub fn render_log(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        div()
+            .flex()
+            .flex_1()
+            .min_w_0()
+            .child(self.render_log_sidebar(window, cx))
+            .child(self.render_log_center(window, cx))
+            .child(self.render_log_detail(window, cx))
+            .into_any_element()
+    }
+
+    // ------------------------------------------------------------ sidebar
+
+    fn render_log_sidebar(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let current_filter = self.log_filter.revision.clone();
+        let head = self.snap.head_branch.clone();
+        let default = self.snap.default_branch.clone();
+
+        let row = |id: (&'static str, usize), label: String, indent: f32, selected: bool| {
+            div()
+                .id(id)
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .h(px(26.))
+                .pl(px(indent))
+                .pr(px(8.))
+                .rounded(px(5.))
+                .cursor_pointer()
+                .when(selected, |d| d.bg(theme::selected()))
+                .when(!selected, |d| d.hover(|s| s.bg(theme::hover())))
+                .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().child(label))
+        };
+
+        let group = |this: &Self, key: &'static str, title: String, cx: &mut Context<Self>| {
+            let open = !this.collapsed.contains(key);
+            div()
+                .id(key)
+                .flex()
+                .items_center()
+                .gap(px(4.))
+                .h(px(26.))
+                .px(px(6.))
+                .mt(px(4.))
+                .cursor_pointer()
+                .text_color(theme::text_muted())
+                .child(ui::icon(if open { "icons/chevron-down.svg" } else { "icons/chevron-right.svg" }, 9., theme::text_muted()))
+                .child(title)
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    if !this.collapsed.remove(key) {
+                        this.collapsed.insert(key);
+                    }
+                    cx.notify();
+                }))
+        };
+
+        let mut list = div().flex().flex_col().gap(px(1.));
+        let head_label = format!("HEAD ({})", self.snap.current());
+        let head_selected = current_filter.is_none();
+        list = list.child(
+            div()
+                .id("side-head")
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .h(px(26.))
+                .px(px(8.))
+                .rounded(px(5.))
+                .cursor_pointer()
+                .when(head_selected, |d| d.bg(theme::selected()))
+                .when(!head_selected, |d| d.hover(|s| s.bg(theme::hover())))
+                .child(div().size(px(8.)).flex_none().rounded_full().bg(theme::green()))
+                .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().child(head_label))
+                .on_click(cx.listener(|this, _, w, cx| this.dispatch(Act::SetLogBranch(None), w, cx))),
+        );
+
+        // Local
+        list = list.child(group(self, "local", "Local".into(), cx));
+        if !self.collapsed.contains("local") {
+            for (i, b) in self.snap.branches.local.iter().enumerate() {
+                let name = b.name.clone();
+                let selected = current_filter.as_deref() == Some(name.as_str());
+                let is_default = default.as_deref() == Some(name.as_str());
+                let track = match (b.ahead, b.behind) {
+                    (0, 0) => String::new(),
+                    (a, 0) => format!("↑{a}"),
+                    (0, bh) => format!("↓{bh}"),
+                    (a, bh) => format!("↑{a} ↓{bh}"),
+                };
+                let n1 = name.clone();
+                let n2 = name.clone();
+                list = list.child(
+                    row(("side-local", i), name.clone(), 24., selected)
+                        .when(head.as_deref() == Some(name.as_str()), |d| d.font_weight(gpui::FontWeight::SEMIBOLD))
+                        .when(is_default, |d| d.child(ui::icon("icons/star.svg", 11., theme::yellow())))
+                        .when(!track.is_empty(), |d| d.child(div().text_size(px(12.)).text_color(theme::text_muted()).child(track)))
+                        .on_click(cx.listener(move |this, ev: &gpui::ClickEvent, w, cx| {
+                            if ev.click_count() >= 2 {
+                                this.dispatch(Act::Checkout(n1.clone()), w, cx);
+                            } else {
+                                this.dispatch(Act::SetLogBranch(Some(n1.clone())), w, cx);
+                            }
+                        }))
+                        .on_mouse_down(MouseButton::Right, cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                            let items = this.branch_menu_items(&n2, false);
+                            this.open_menu(ev.position, items, cx);
+                        })),
+                );
+            }
+        }
+
+        // Remotes, grouped by remote name.
+        let mut remotes: Vec<String> = self.snap.branches.remotes.clone();
+        if remotes.is_empty() && !self.snap.branches.remote.is_empty() {
+            remotes.push("origin".into());
+        }
+        for (ri, remote) in remotes.iter().enumerate() {
+            let key: &'static str = if ri == 0 { "remote0" } else if ri == 1 { "remote1" } else { "remote2" };
+            list = list.child(group(self, key, format!("Remote · {remote}"), cx));
+            if self.collapsed.contains(key) {
+                continue;
+            }
+            let prefix = format!("{remote}/");
+            for (i, b) in self.snap.branches.remote.iter().enumerate().filter(|(_, b)| b.name.starts_with(&prefix)) {
+                let name = b.name.clone();
+                let selected = current_filter.as_deref() == Some(name.as_str());
+                let n1 = name.clone();
+                let n2 = name.clone();
+                list = list.child(
+                    row(("side-remote", ri * 10000 + i), name.clone(), 24., selected)
+                        .on_click(cx.listener(move |this, ev: &gpui::ClickEvent, w, cx| {
+                            if ev.click_count() >= 2 {
+                                this.dispatch(Act::CheckoutRemote(n1.clone()), w, cx);
+                            } else {
+                                this.dispatch(Act::SetLogBranch(Some(n1.clone())), w, cx);
+                            }
+                        }))
+                        .on_mouse_down(MouseButton::Right, cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                            let items = this.branch_menu_items(&n2, true);
+                            this.open_menu(ev.position, items, cx);
+                        })),
+                );
+            }
+        }
+
+        // Tags
+        if !self.snap.branches.tags.is_empty() {
+            list = list.child(group(self, "tags", "Tags".into(), cx));
+            if !self.collapsed.contains("tags") {
+                for (i, t) in self.snap.branches.tags.iter().enumerate().take(200) {
+                    let name = t.clone();
+                    let selected = current_filter.as_deref() == Some(name.as_str());
+                    let n1 = name.clone();
+                    let n2 = name.clone();
+                    list = list.child(
+                        row(("side-tag", i), name.clone(), 24., selected)
+                            .on_click(cx.listener(move |this, _, w, cx| this.dispatch(Act::SetLogBranch(Some(n1.clone())), w, cx)))
+                            .on_mouse_down(MouseButton::Right, cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                                let items = this.tag_menu_items(&n2);
+                                this.open_menu(ev.position, items, cx);
+                            })),
+                    );
+                }
+            }
+        }
+
+        div()
+            .flex()
+            .flex_col()
+            .w(px(220.))
+            .flex_none()
+            .border_r_1()
+            .border_color(theme::border())
+            .child(
+                div()
+                    .id("log-sidebar")
+                    .flex_1()
+                    .overflow_y_scroll()
+                    .px(px(8.))
+                    .py(px(12.))
+                    .child(div().px(px(8.)).pb(px(8.)).child(ui::section_label("BRANCHES")))
+                    .child(list),
+            )
+            .child(
+                div()
+                    .mx(px(8.))
+                    .px(px(8.))
+                    .py(px(14.))
+                    .border_t_1()
+                    .border_color(theme::border())
+                    .text_size(px(12.))
+                    .text_color(theme::text_muted())
+                    .child("Right-click a commit for Cherry-Pick, Revert, Edit Message, Squash and more."),
+            )
+    }
+
+    // ------------------------------------------------------------- center
+
+    fn filter_button(&self, id: &'static str, label: String, active: bool) -> gpui::Stateful<gpui::Div> {
+        div()
+            .id(id)
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(px(4.))
+            .h(px(30.))
+            .px(px(10.))
+            .rounded(px(6.))
+            .border_1()
+            .border_color(if active { theme::accent() } else { theme::border_strong() })
+            .when(active, |d| d.bg(theme::selected()))
+            .cursor_pointer()
+            .hover(|s| s.bg(theme::hover()))
+            .child(label)
+            .child(ui::icon("icons/chevron-down.svg", 9., theme::text()))
+    }
+
+    fn render_log_center(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let searching = !self.search.read(cx).text().trim().is_empty();
+        let graph_lanes = if searching {
+            0
+        } else {
+            self.snap.graph.iter().map(|g| g.width).max().unwrap_or(1).min(14)
+        };
+        let graph_w = if searching { 8. } else { GRAPH_PAD * 2. + LANE_W * (graph_lanes.max(1) - 1) as f32 + 6. };
+
+        let branch_label = match &self.log_filter.revision {
+            Some(r) => format!("Branch: {r}"),
+            None => "Branch: All".into(),
+        };
+        let user_label = self.log_filter.author.clone().unwrap_or_else(|| "User".into());
+        let path_label = self.log_filter.path.clone().map(|p| format!("Path: {p}")).unwrap_or_else(|| "Paths".into());
+
+        let filters = div()
+            .flex()
+            .items_center()
+            .gap(px(6.))
+            .px(px(10.))
+            .py(px(8.))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .w(px(338.))
+                    .flex_none()
+                    .relative()
+                    .child(self.search.clone())
+                    .child(div().absolute().right(px(8.)).top(px(9.)).child(ui::icon("icons/search.svg", 12., theme::text_faint()))),
+            )
+            .child(
+                self.filter_button("f-branch", branch_label, self.log_filter.revision.is_some())
+                    .on_mouse_down(MouseButton::Left, cx.listener(|this, ev: &MouseDownEvent, _, cx| {
+                        cx.stop_propagation();
+                        let mut items = vec![MenuItem::new("All branches", Act::SetLogBranch(None)).checked(this.log_filter.revision.is_none())];
+                        items.push(MenuItem::new("HEAD only", Act::SetLogBranch(Some("HEAD".into()))).checked(this.log_filter.revision.as_deref() == Some("HEAD")));
+                        items.push(MenuItem::header("LOCAL"));
+                        for b in &this.snap.branches.local {
+                            items.push(MenuItem::new(b.name.clone(), Act::SetLogBranch(Some(b.name.clone()))).checked(this.log_filter.revision.as_deref() == Some(b.name.as_str())));
+                        }
+                        if !this.snap.branches.remote.is_empty() {
+                            items.push(MenuItem::header("REMOTE"));
+                            for b in this.snap.branches.remote.iter().take(40) {
+                                items.push(MenuItem::new(b.name.clone(), Act::SetLogBranch(Some(b.name.clone()))).checked(this.log_filter.revision.as_deref() == Some(b.name.as_str())));
+                            }
+                        }
+                        this.open_menu(point(ev.position.x - px(20.), ev.position.y + px(14.)), items, cx);
+                    })),
+            )
+            .child(
+                self.filter_button("f-user", user_label, self.log_filter.author.is_some())
+                    .on_mouse_down(MouseButton::Left, cx.listener(|this, ev: &MouseDownEvent, _, cx| {
+                        cx.stop_propagation();
+                        let mut items = vec![MenuItem::new("All users", Act::SetLogAuthor(None)).checked(this.log_filter.author.is_none())];
+                        for a in &this.snap.authors {
+                            items.push(MenuItem::new(a.clone(), Act::SetLogAuthor(Some(a.clone()))).checked(this.log_filter.author.as_deref() == Some(a.as_str())));
+                        }
+                        this.open_menu(point(ev.position.x - px(20.), ev.position.y + px(14.)), items, cx);
+                    })),
+            )
+            .child(
+                self.filter_button("f-date", self.log_since_label.to_string(), self.log_filter.since.is_some())
+                    .on_mouse_down(MouseButton::Left, cx.listener(|this, ev: &MouseDownEvent, _, cx| {
+                        cx.stop_propagation();
+                        let cur = this.log_since_label;
+                        let opts: [(&'static str, Option<&str>); 6] = [
+                            ("Date", None),
+                            ("Last 24 hours", Some("24 hours ago")),
+                            ("Last 7 days", Some("7 days ago")),
+                            ("Last 30 days", Some("30 days ago")),
+                            ("Last 90 days", Some("90 days ago")),
+                            ("Last year", Some("1 year ago")),
+                        ];
+                        let items = opts
+                            .iter()
+                            .map(|(label, since)| {
+                                let shown = if *label == "Date" { "Any time" } else { label };
+                                MenuItem::new(shown, Act::SetLogSince(since.map(String::from), label)).checked(cur == *label)
+                            })
+                            .collect();
+                        this.open_menu(point(ev.position.x - px(20.), ev.position.y + px(14.)), items, cx);
+                    })),
+            )
+            .child(
+                self.filter_button("f-path", path_label, self.log_filter.path.is_some())
+                    .on_mouse_down(MouseButton::Left, cx.listener(|this, ev: &MouseDownEvent, _, cx| {
+                        cx.stop_propagation();
+                        let mut items = vec![MenuItem::new("Filter by Path…", Act::PromptPathFilter)];
+                        if this.log_filter.path.is_some() {
+                            items.push(MenuItem::new("Clear Path Filter", Act::ClearPathFilter));
+                        }
+                        this.open_menu(point(ev.position.x - px(20.), ev.position.y + px(14.)), items, cx);
+                    })),
+            );
+
+        let header = div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .h(px(28.))
+            .border_b_1()
+            .border_color(theme::border())
+            .text_size(px(11.))
+            .font_weight(gpui::FontWeight::SEMIBOLD)
+            .text_color(theme::text_muted())
+            .child(div().w(px(graph_w + 70.)).flex_none().pl(px(graph_w)).child("COMMIT"))
+            .child(div().flex_1())
+            .child(div().w(px(120.)).flex_none().child("AUTHOR"))
+            .child(div().w(px(122.)).flex_none().child("DATE"));
+
+        let n = self.log_rows.len();
+        let list = if n == 0 {
+            div()
+                .flex()
+                .flex_1()
+                .items_center()
+                .justify_center()
+                .text_color(theme::text_muted())
+                .child(if self.loading { "Loading…" } else { "No commits match" })
+                .into_any_element()
+        } else {
+            uniform_list(
+                "log-list",
+                n,
+                cx.processor(move |this, range: std::ops::Range<usize>, _window, cx| {
+                    range
+                        .map(|ix| this.render_log_row(ix, graph_w, searching, cx))
+                        .collect::<Vec<_>>()
+                }),
+            )
+            .track_scroll(self.log_scroll.clone())
+            .flex_1()
+            .into_any_element()
+        };
+
+        div()
+            .id("log-center")
+            .key_context("List")
+            .track_focus(&self.focus)
+            .on_action(cx.listener(|this, _: &crate::app::SelectPrev, _, cx| this.move_log_selection(-1, cx)))
+            .on_action(cx.listener(|this, _: &crate::app::SelectNext, _, cx| this.move_log_selection(1, cx)))
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_w_0()
+            .child(filters.border_b_1().border_color(theme::border()))
+            .child(header)
+            .child(list)
+    }
+
+    fn render_log_row(&mut self, ix: usize, graph_w: f32, searching: bool, cx: &mut Context<Self>) -> AnyElement {
+        let ci = self.log_rows[ix];
+        let c: &CommitInfo = &self.snap.commits[ci];
+        let g: Option<GraphRow> = if searching { None } else { self.snap.graph.get(ci).cloned() };
+        let selected = self.log_sel.as_deref() == Some(c.hash.as_str());
+        let is_head = self.snap.head_hash.as_deref() == Some(c.hash.as_str());
+        let hash = c.hash.clone();
+        let hash2 = c.hash.clone();
+        let hash3 = c.hash.clone();
+        let lane_color = g.as_ref().map(|g| theme::lane(g.color)).unwrap_or(theme::blue());
+
+        let mut labels = div().flex().flex_none().gap(px(4.)).items_center();
+        for r in &c.refs {
+            let (text, color) = match r.kind {
+                RefKind::Head => (
+                    if r.name == "HEAD" { "HEAD".to_string() } else { format!("HEAD → {}", r.name) },
+                    theme::green(),
+                ),
+                RefKind::Local => (r.name.clone(), lane_color),
+                RefKind::Remote => (r.name.clone(), lane_color),
+                RefKind::Tag => (r.name.clone(), theme::yellow()),
+            };
+            labels = labels.child(ui::ref_label(text, color));
+        }
+
+        let graph_cell = div().w(px(graph_w)).flex_none().h_full().when_some(g, |d, g| {
+            d.child(
+                canvas(|_, _, _| {}, move |bounds, _, window, _cx| paint_graph(&g, is_head, bounds, window))
+                    .size_full(),
+            )
+        });
+
+        div()
+            .id(("log-row", ix))
+            .w_full()
+            .flex()
+            .items_center()
+            .h(px(ROW_H))
+            .pr(px(4.))
+            .cursor_pointer()
+            .when(selected, |d| d.bg(theme::selected()))
+            .when(!selected, |d| d.hover(|s| s.bg(theme::hover())))
+            .child(graph_cell)
+            .child(
+                div()
+                    .flex()
+                    .flex_1()
+                    .min_w_0()
+                    .items_center()
+                    .gap(px(6.))
+                    .overflow_hidden()
+                    .child(labels)
+                    .child(div().whitespace_nowrap().overflow_hidden().child(c.subject.clone())),
+            )
+            .child(div().w(px(120.)).flex_none().whitespace_nowrap().overflow_hidden().text_color(theme::text_muted()).child(c.author.clone()))
+            .child(div().w(px(118.)).flex_none().whitespace_nowrap().text_color(theme::text_muted()).child(ui::format_time(c.time)))
+            .on_click(cx.listener(move |this, ev: &gpui::ClickEvent, w, cx| {
+                window_focus(this, w);
+                this.select_commit(hash.clone(), cx);
+                if ev.click_count() >= 2 {
+                    this.dispatch(Act::ShowCommitDiff(hash.clone(), None), w, cx);
+                }
+            }))
+            .on_mouse_down(MouseButton::Right, cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                this.select_commit(hash2.clone(), cx);
+                let items = this.commit_menu_items(&hash3);
+                this.open_menu(ev.position, items, cx);
+            }))
+            .into_any_element()
+    }
+
+    // ------------------------------------------------------------- detail
+
+    fn render_log_detail(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let panel = div()
+            .id("log-detail")
+            .flex()
+            .flex_col()
+            .w(px(320.))
+            .flex_none()
+            .border_l_1()
+            .border_color(theme::border())
+            .p(px(16.));
+        let Some(d) = self.log_detail.clone() else {
+            return panel.child(div().text_color(theme::text_muted()).child("Select a commit"));
+        };
+        let commit = self.snap.commits.iter().find(|c| c.hash == d.hash).cloned();
+        let (author, time) = commit.as_ref().map(|c| (c.author.clone(), c.time)).unwrap_or_default();
+        let subject = d.message.lines().next().unwrap_or_default().to_string();
+        let body: String = d.message.lines().skip(1).collect::<Vec<_>>().join("\n").trim().to_string();
+        let short = d.hash[..d.hash.len().min(7)].to_string();
+        let h = d.hash.clone();
+        let (h1, h2, h3, h4, h5) = (h.clone(), h.clone(), h.clone(), h.clone(), h.clone());
+        let branches = if d.branches.is_empty() { "—".to_string() } else { d.branches.join(", ") };
+
+        panel
+            .child(div().text_size(px(15.)).font_weight(gpui::FontWeight::SEMIBOLD).line_height(px(21.)).child(subject))
+            .when(!body.is_empty(), |p| {
+                p.child(div().mt(px(8.)).text_size(px(12.5)).text_color(theme::text_muted()).child(body))
+            })
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(10.))
+                    .mt(px(12.))
+                    .child(ui::avatar(&author, 32.))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .child(author.clone())
+                            .child(div().text_color(theme::text_muted()).child(ui::format_time(time))),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .mt(px(12.))
+                    .child(
+                        div()
+                            .px(px(8.))
+                            .h(px(26.))
+                            .flex()
+                            .items_center()
+                            .rounded(px(5.))
+                            .bg(theme::panel())
+                            .font_family(theme::MONO_FONT)
+                            .text_size(px(12.5))
+                            .child(short),
+                    )
+                    .child(
+                        ui::button("copy-hash", "Copy", Btn::Default)
+                            .h(px(26.))
+                            .on_click(cx.listener(move |this, _, w, cx| this.dispatch(Act::CopyHash(h1.clone()), w, cx))),
+                    ),
+            )
+            .child(
+                div()
+                    .mt(px(12.))
+                    .flex()
+                    .gap(px(4.))
+                    .text_color(theme::text_muted())
+                    .child("In branches:")
+                    .child(div().text_color(theme::text()).child(branches)),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap(px(6.))
+                    .mt(px(14.))
+                    .child(ui::button("cherry", "Cherry-Pick", Btn::Primary).on_click(cx.listener(move |this, _, w, cx| this.dispatch(Act::CherryPick(h2.clone()), w, cx))))
+                    .child(ui::button("revert", "Revert", Btn::Default).on_click(cx.listener(move |this, _, w, cx| this.dispatch(Act::Revert(h3.clone()), w, cx))))
+                    .child(ui::button("edit-msg", "Edit Message…", Btn::Default).on_click(cx.listener(move |this, _, w, cx| this.dispatch(Act::EditMessage(h4.clone()), w, cx))))
+                    .child(
+                        ui::button("more", "⋯", Btn::Default).on_mouse_down(MouseButton::Left, cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                            cx.stop_propagation();
+                            let items = this.commit_menu_items(&h5);
+                            this.open_menu(ev.position, items, cx);
+                        })),
+                    ),
+            )
+            .child(div().h(px(1.)).bg(theme::border()).mt(px(16.)).mb(px(14.)))
+            .child(ui::section_label(format!("CHANGED FILES · {}", d.files.len())))
+            .child(
+                div()
+                    .id("detail-files")
+                    .flex_1()
+                    .min_h_0()
+                    .mt(px(8.))
+                    .overflow_y_scroll()
+                    .children(d.files.iter().enumerate().map(|(i, f)| {
+                        let hash = d.hash.clone();
+                        let path = f.path.clone();
+                        div()
+                            .id(("detail-file", i))
+                            .flex()
+                            .items_center()
+                            .gap(px(10.))
+                            .h(px(26.))
+                            .px(px(6.))
+                            .rounded(px(4.))
+                            .cursor_pointer()
+                            .hover(|s| s.bg(theme::hover()))
+                            .font_family(theme::MONO_FONT)
+                            .text_size(px(12.5))
+                            .child(div().w(px(10.)).text_color(ui::status_color(f.status)).child(f.status.letter()))
+                            .child(div().whitespace_nowrap().overflow_hidden().child(f.path.clone()))
+                            .on_click(cx.listener(move |this, _, w, cx| {
+                                this.dispatch(Act::ShowCommitDiff(hash.clone(), Some(path.clone())), w, cx)
+                            }))
+                    })),
+            )
+            .child(
+                ui::link("open-diff", "Open diff for this commit →")
+                    .mt(px(10.))
+                    .on_click(cx.listener(move |this, _, w, cx| this.dispatch(Act::ShowCommitDiff(h.clone(), None), w, cx))),
+            )
+    }
+}
+
+fn window_focus(this: &mut Workspace, window: &mut Window) {
+    window.focus(&this.focus);
+}
+
+fn lane_x(bounds: &Bounds<Pixels>, lane: usize) -> Pixels {
+    bounds.left() + px(GRAPH_PAD + LANE_W * lane as f32)
+}
+
+fn paint_graph(g: &GraphRow, is_head: bool, bounds: Bounds<Pixels>, window: &mut Window) {
+    let top = bounds.top();
+    let bottom = bounds.bottom();
+    let mid = top + (bottom - top) / 2.;
+    let y = |p: Pos| match p {
+        Pos::Top => top,
+        Pos::Center => mid,
+        Pos::Bottom => bottom,
+    };
+    for e in &g.edges {
+        let x1 = lane_x(&bounds, e.from_lane);
+        let x2 = lane_x(&bounds, e.to_lane);
+        let y1 = y(e.from);
+        let y2 = y(e.to);
+        let mut pb = PathBuilder::stroke(px(1.6));
+        pb.move_to(point(x1, y1));
+        if x1 == x2 {
+            pb.line_to(point(x2, y2));
+        } else {
+            let dy = (y2 - y1) * 0.55;
+            pb.cubic_bezier_to(point(x2, y2), point(x1, y1 + dy), point(x2, y2 - dy));
+        }
+        if let Ok(path) = pb.build() {
+            window.paint_path(path, theme::lane(e.color));
+        }
+    }
+    let cx = lane_x(&bounds, g.lane);
+    let color = theme::lane(g.color);
+    let r = if is_head { px(5.) } else { px(3.5) };
+    let mut circle = PathBuilder::fill();
+    circle.move_to(point(cx + r, mid));
+    circle.arc_to(point(r, r), px(0.), false, false, point(cx - r, mid));
+    circle.arc_to(point(r, r), px(0.), false, false, point(cx + r, mid));
+    circle.close();
+    if let Ok(p) = circle.build() {
+        window.paint_path(p, if is_head { theme::green() } else { color });
+    }
+    if is_head {
+        let ri = px(2.8);
+        let mut inner = PathBuilder::fill();
+        inner.move_to(point(cx + ri, mid));
+        inner.arc_to(point(ri, ri), px(0.), false, false, point(cx - ri, mid));
+        inner.arc_to(point(ri, ri), px(0.), false, false, point(cx + ri, mid));
+        inner.close();
+        if let Ok(p) = inner.build() {
+            window.paint_path(p, theme::bg());
+        }
+    }
+}

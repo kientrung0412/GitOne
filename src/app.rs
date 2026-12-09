@@ -1,0 +1,2293 @@
+//! The main window: state, data loading, git operations and window chrome.
+
+use std::collections::HashSet;
+use std::path::PathBuf;
+use std::time::Duration;
+
+use anyhow::Result;
+use gpui::{
+    actions, anchored, deferred, div, prelude::*, px, AnyElement, App, ClipboardItem, Context,
+    Entity, FocusHandle, Focusable, KeyBinding, MouseButton, MouseDownEvent,
+    PathPromptOptions, Pixels, Point, Subscription, UniformListScrollHandle, Window,
+};
+
+use crate::conflict::ConflictDoc;
+use crate::diff::{self, FileDiff};
+use crate::git::{
+    self, Branches, ChangedFile, CommitInfo, FileStatus, LogFilter, OpState, Repo, ShelfEntry,
+    StashEntry,
+};
+use crate::graph::{self, GraphRow};
+use crate::text_input::{InputEvent, TextInput};
+use crate::theme;
+use crate::ui::{self, Btn};
+
+actions!(
+    gitlane,
+    [
+        Refresh,
+        Fetch,
+        CloseOverlay,
+        OpenRepository,
+        TabLog,
+        TabCommit,
+        TabStash,
+        TabRebase,
+        TabMerge,
+        TabConflicts,
+        TabBranches,
+        SelectPrev,
+        SelectNext,
+        Quit,
+    ]
+);
+
+pub fn bind_keys(cx: &mut App) {
+    let ctx = Some("Workspace");
+    cx.bind_keys([
+        KeyBinding::new("f5", Refresh, ctx),
+        KeyBinding::new("ctrl-r", Refresh, ctx),
+        KeyBinding::new("ctrl-shift-f", Fetch, ctx),
+        KeyBinding::new("escape", CloseOverlay, ctx),
+        KeyBinding::new("ctrl-o", OpenRepository, ctx),
+        KeyBinding::new("ctrl-1", TabLog, ctx),
+        KeyBinding::new("ctrl-2", TabCommit, ctx),
+        KeyBinding::new("ctrl-3", TabStash, ctx),
+        KeyBinding::new("ctrl-4", TabRebase, ctx),
+        KeyBinding::new("ctrl-5", TabMerge, ctx),
+        KeyBinding::new("ctrl-6", TabConflicts, ctx),
+        KeyBinding::new("ctrl-7", TabBranches, ctx),
+        KeyBinding::new("ctrl-q", Quit, ctx),
+        KeyBinding::new("up", SelectPrev, Some("List")),
+        KeyBinding::new("down", SelectNext, Some("List")),
+        KeyBinding::new("k", SelectPrev, Some("List")),
+        KeyBinding::new("j", SelectNext, Some("List")),
+    ]);
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Tab {
+    Log,
+    Commit,
+    Stash,
+    Rebase,
+    Merge,
+    Conflicts,
+    Branches,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum RebaseAction {
+    Pick,
+    Reword,
+    Edit,
+    Squash,
+    Fixup,
+    Drop,
+}
+
+impl RebaseAction {
+    pub const ALL: [RebaseAction; 6] = [
+        RebaseAction::Pick,
+        RebaseAction::Reword,
+        RebaseAction::Edit,
+        RebaseAction::Squash,
+        RebaseAction::Fixup,
+        RebaseAction::Drop,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            RebaseAction::Pick => "pick",
+            RebaseAction::Reword => "reword",
+            RebaseAction::Edit => "edit",
+            RebaseAction::Squash => "squash",
+            RebaseAction::Fixup => "fixup",
+            RebaseAction::Drop => "drop",
+        }
+    }
+
+    pub fn color(self) -> gpui::Hsla {
+        match self {
+            RebaseAction::Pick => theme::text(),
+            RebaseAction::Reword => theme::blue(),
+            RebaseAction::Edit => theme::yellow(),
+            RebaseAction::Squash => theme::purple(),
+            RebaseAction::Fixup => theme::purple_light(),
+            RebaseAction::Drop => theme::red_light(),
+        }
+    }
+}
+
+pub struct RebaseRow {
+    pub action: RebaseAction,
+    pub commit: CommitInfo,
+    pub message: Entity<TextInput>,
+}
+
+pub struct RebasePlan {
+    pub onto: String,
+    pub onto_hash: String,
+    pub base: String,
+    pub rows: Vec<RebaseRow>,
+    pub selected: usize,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum StashMode {
+    Stashes,
+    Shelf,
+}
+
+#[derive(Clone, Default)]
+pub struct MergeOpts {
+    pub no_ff: bool,
+    pub ff_only: bool,
+    pub squash: bool,
+    pub no_commit: bool,
+    pub no_verify: bool,
+}
+
+#[derive(Clone, Default)]
+pub struct MergePreview {
+    pub branch: String,
+    pub commits: Vec<(String, String)>,
+    pub total: usize,
+    pub can_ff: bool,
+    pub up_to_date: bool,
+    pub overlap: Vec<String>,
+}
+
+#[derive(Clone)]
+pub struct CommitDetail {
+    pub hash: String,
+    pub message: String,
+    pub files: Vec<ChangedFile>,
+    pub branches: Vec<String>,
+}
+
+/// Everything read from the repository in one background pass.
+#[derive(Default)]
+pub struct Snapshot {
+    pub head_branch: Option<String>,
+    pub head_hash: Option<String>,
+    pub branches: Branches,
+    pub commits: Vec<CommitInfo>,
+    pub graph: Vec<GraphRow>,
+    pub status: Vec<ChangedFile>,
+    pub stashes: Vec<StashEntry>,
+    pub shelves: Vec<ShelfEntry>,
+    pub op: Option<OpState>,
+    pub conflicts: Vec<String>,
+    pub merge_source: Option<String>,
+    pub rebase_onto: Option<String>,
+    pub rebase_head: Option<String>,
+    pub recent: Vec<String>,
+    pub authors: Vec<String>,
+    pub ahead: u32,
+    pub behind: u32,
+    pub upstream: Option<String>,
+    pub default_branch: Option<String>,
+    pub error: Option<String>,
+}
+
+impl Snapshot {
+    pub fn op(&self) -> OpState {
+        self.op.unwrap_or(OpState::None)
+    }
+
+    pub fn current(&self) -> String {
+        self.head_branch.clone().unwrap_or_else(|| {
+            self.head_hash
+                .as_ref()
+                .map(|h| format!("detached {}", &h[..h.len().min(7)]))
+                .unwrap_or_else(|| "no commits".into())
+        })
+    }
+}
+
+fn load_snapshot(repo: &Repo, filter: &LogFilter) -> Snapshot {
+    let mut s = Snapshot::default();
+    s.head_branch = repo.head_branch();
+    s.head_hash = repo.head_hash();
+    match repo.branches() {
+        Ok(b) => s.branches = b,
+        Err(e) => s.error = Some(e.to_string()),
+    }
+    match repo.log(filter) {
+        Ok(c) => s.commits = c,
+        Err(e) => s.error = Some(e.to_string()),
+    }
+    s.graph = graph::layout(&s.commits);
+    s.status = repo.status().unwrap_or_default();
+    let mut stashes = repo.stashes();
+    for st in stashes.iter_mut().take(50) {
+        st.files = repo.stash_files(&st.reference).len();
+    }
+    s.stashes = stashes;
+    s.shelves = repo.shelves();
+    let op = repo.op_state();
+    s.op = Some(op);
+    s.conflicts = repo.conflicted_files();
+    if op == OpState::Merging {
+        s.merge_source = repo.merge_source();
+    }
+    if op == OpState::Rebasing {
+        s.rebase_onto = repo.rebase_onto();
+        s.rebase_head = repo.rebase_head_name();
+    }
+    s.recent = repo.recent_branches(3);
+    s.authors = repo.authors();
+    if let Some(b) = s.branches.local.iter().find(|b| b.is_head) {
+        s.ahead = b.ahead;
+        s.behind = b.behind;
+        s.upstream = b.upstream.clone();
+    }
+    s.default_branch = repo.default_branch(&s.branches);
+    s
+}
+
+#[derive(Clone)]
+pub enum Act {
+    // commits
+    CopyHash(String),
+    CheckoutRevision(String),
+    NewBranchAt(String),
+    NewTagAt(String),
+    CherryPick(String),
+    Revert(String),
+    EditMessage(String),
+    RebaseFrom(String),
+    ResetTo(String, &'static str),
+    ShowCommitDiff(String, Option<String>),
+    // branches
+    Checkout(String),
+    CheckoutRemote(String),
+    NewBranchFrom(String),
+    CheckoutAndRebase(String),
+    Compare(String),
+    DiffWithWorking(String),
+    RebaseCurrentOnto(String),
+    MergeIntoCurrent(String),
+    PushBranch(String),
+    RenameBranch(String),
+    DeleteBranch(String),
+    DeleteRemoteBranch(String),
+    DeleteTag(String),
+    PushTag(String),
+    PromptNewBranch,
+    PromptCheckoutRevision,
+    // log filters
+    SetLogBranch(Option<String>),
+    SetLogAuthor(Option<String>),
+    SetLogSince(Option<String>, &'static str),
+    PromptPathFilter,
+    ClearPathFilter,
+    // repository
+    OpenRepoPicker,
+    OpenRepo(PathBuf),
+    // rebase / merge
+    SetRebaseAction(usize, RebaseAction),
+    SetRebaseOnto(String),
+    SetMergeBranch(String),
+    // working tree
+    DiscardFiles(Vec<String>),
+    PromptStash,
+    PromptShelve,
+}
+
+#[derive(Clone)]
+pub struct MenuItem {
+    pub label: String,
+    pub act: Option<Act>,
+    pub danger: bool,
+    pub separator: bool,
+    pub hint: Option<String>,
+    pub checked: bool,
+}
+
+impl MenuItem {
+    pub fn new(label: impl Into<String>, act: Act) -> Self {
+        MenuItem { label: label.into(), act: Some(act), danger: false, separator: false, hint: None, checked: false }
+    }
+    pub fn danger(mut self) -> Self {
+        self.danger = true;
+        self
+    }
+    pub fn checked(mut self, c: bool) -> Self {
+        self.checked = c;
+        self
+    }
+    pub fn hint(mut self, h: impl Into<String>) -> Self {
+        self.hint = Some(h.into());
+        self
+    }
+    pub fn sep() -> Self {
+        MenuItem { label: String::new(), act: None, danger: false, separator: true, hint: None, checked: false }
+    }
+    pub fn header(label: impl Into<String>) -> Self {
+        MenuItem { label: label.into(), act: None, danger: false, separator: false, hint: None, checked: false }
+    }
+}
+
+pub struct Menu {
+    pub position: Point<Pixels>,
+    pub items: Vec<MenuItem>,
+    pub min_width: f32,
+}
+
+#[derive(Clone)]
+pub enum InputPurpose {
+    NewBranch { from: String },
+    RenameBranch { old: String },
+    CheckoutRevision,
+    EditMessage { hash: String },
+    StashBranch { reference: String },
+    NewTag { at: String },
+    PathFilter,
+    Stash,
+    Shelve { files: Vec<ChangedFile> },
+}
+
+#[derive(Clone)]
+pub enum ConfirmPurpose {
+    DeleteBranch(String, bool),
+    DeleteRemoteBranch(String),
+    DeleteTag(String),
+    DropStash(String),
+    DeleteShelf(usize),
+    Discard(Vec<String>),
+    Reset(String, &'static str),
+    AbortOp,
+}
+
+pub enum Modal {
+    Input {
+        title: String,
+        message: Option<String>,
+        input: Entity<TextInput>,
+        confirm: String,
+        purpose: InputPurpose,
+        flags: Vec<(String, bool)>,
+    },
+    Confirm {
+        title: String,
+        message: String,
+        confirm: String,
+        danger: bool,
+        purpose: ConfirmPurpose,
+    },
+    Diff {
+        title: String,
+        files: Vec<ChangedFile>,
+        selected: usize,
+        from: String,
+        to: Option<String>,
+        diff: Option<FileDiff>,
+        unified: bool,
+    },
+}
+
+pub struct Toast {
+    pub message: String,
+    pub error: bool,
+    pub id: usize,
+}
+
+#[derive(Default, serde::Serialize, serde::Deserialize)]
+pub struct Settings {
+    pub recent: Vec<PathBuf>,
+}
+
+impl Settings {
+    fn path() -> PathBuf {
+        git::config_dir().join("settings.json")
+    }
+    pub fn load() -> Settings {
+        std::fs::read_to_string(Self::path())
+            .ok()
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_default()
+    }
+    pub fn save(&self) {
+        let p = Self::path();
+        if let Some(d) = p.parent() {
+            let _ = std::fs::create_dir_all(d);
+        }
+        if let Ok(s) = serde_json::to_string_pretty(self) {
+            let _ = std::fs::write(p, s);
+        }
+    }
+}
+
+pub struct Workspace {
+    pub focus: FocusHandle,
+    pub repo: Option<Repo>,
+    pub snap: Snapshot,
+    pub loading: bool,
+    load_generation: usize,
+    pub tab: Tab,
+    pub settings: Settings,
+
+    // log
+    pub log_filter: LogFilter,
+    pub log_since_label: &'static str,
+    pub search: Entity<TextInput>,
+    pub log_rows: Vec<usize>,
+    pub log_sel: Option<String>,
+    pub log_detail: Option<CommitDetail>,
+    pub log_scroll: UniformListScrollHandle,
+    pub collapsed: HashSet<&'static str>,
+
+    // commit
+    pub commit_checked: HashSet<String>,
+    pub known_paths: HashSet<String>,
+    pub commit_file: Option<String>,
+    pub commit_diff: Option<FileDiff>,
+    pub diff_unified: bool,
+    pub ignore_ws: bool,
+    pub commit_msg: Entity<TextInput>,
+    pub amend: bool,
+    pub saved_msg: Option<String>,
+
+    // stash / shelf
+    pub stash_mode: StashMode,
+    pub stash_sel: usize,
+    pub stash_files: Vec<ChangedFile>,
+    pub stash_file_sel: usize,
+    pub stash_diff: Option<FileDiff>,
+    pub shelf_patches: Vec<(String, String, char)>,
+    pub reinstate_index: bool,
+
+    // rebase
+    pub rebase: Option<RebasePlan>,
+
+    // merge
+    pub merge_branch: Option<String>,
+    pub merge_opts: MergeOpts,
+    pub merge_msg: Entity<TextInput>,
+    pub merge_preview: Option<MergePreview>,
+    pub merge_msg_auto: bool,
+
+    // conflicts
+    pub conflict_sel: Option<String>,
+    pub conflict_doc: Option<ConflictDoc>,
+
+    // branches
+    pub branch_popup: bool,
+    pub branch_search: Entity<TextInput>,
+    pub branch_page_search: Entity<TextInput>,
+    pub branch_sub: Option<(String, bool, Point<Pixels>)>,
+
+    // overlays
+    pub menu: Option<Menu>,
+    pub modal: Option<Modal>,
+    pub toast: Option<Toast>,
+    toast_counter: usize,
+    pub busy: Option<String>,
+    pub last_fetch: Option<String>,
+    _subs: Vec<Subscription>,
+    modal_sub: Option<Subscription>,
+}
+
+impl Focusable for Workspace {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus.clone()
+    }
+}
+
+impl Workspace {
+    pub fn new(path: Option<PathBuf>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let search = cx.new(|cx| TextInput::new(cx, "Text or hash", false).small());
+        let commit_msg = cx.new(|cx| TextInput::new(cx, "Commit message", true).mono().rows(5));
+        let merge_msg = cx.new(|cx| TextInput::new(cx, "Merge commit message", true).mono().rows(4));
+        let branch_search = cx.new(|cx| TextInput::new(cx, "Search branches and actions", false));
+        let branch_page_search = cx.new(|cx| TextInput::new(cx, "Filter branches", false).small());
+
+        let mut subs = Vec::new();
+        subs.push(cx.subscribe_in(&search, window, |this: &mut Self, _, ev: &InputEvent, _w, cx| {
+            if let InputEvent::Changed = ev {
+                this.apply_search(cx);
+            }
+        }));
+        subs.push(cx.subscribe_in(&commit_msg, window, |this: &mut Self, _, ev: &InputEvent, window, cx| {
+            if let InputEvent::Submit = ev {
+                this.do_commit(false, window, cx);
+            }
+        }));
+        subs.push(cx.subscribe_in(&merge_msg, window, |this: &mut Self, _, ev: &InputEvent, _w, _cx| {
+            if let InputEvent::Changed = ev {
+                this.merge_msg_auto = false;
+            }
+        }));
+        subs.push(cx.subscribe_in(&branch_search, window, |this: &mut Self, _, ev: &InputEvent, window, cx| {
+            match ev {
+                InputEvent::Changed => {
+                    this.branch_sub = None;
+                    cx.notify();
+                }
+                InputEvent::Cancel => this.close_overlays(window, cx),
+                InputEvent::Submit => {
+                    // Enter checks out the first matching branch.
+                    let q = this.branch_search.read(cx).text().to_lowercase();
+                    let first = this
+                        .snap
+                        .branches
+                        .local
+                        .iter()
+                        .map(|b| (b.name.clone(), false))
+                        .chain(this.snap.branches.remote.iter().map(|b| (b.name.clone(), true)))
+                        .find(|(n, _)| n.to_lowercase().contains(&q));
+                    if let Some((name, remote)) = first {
+                        this.close_overlays(window, cx);
+                        let act = if remote { Act::CheckoutRemote(name) } else { Act::Checkout(name) };
+                        this.dispatch(act, window, cx);
+                    }
+                }
+            }
+        }));
+        subs.push(cx.subscribe_in(&branch_page_search, window, |_this: &mut Self, _, _ev: &InputEvent, _w, cx| {
+            cx.notify();
+        }));
+        subs.push(cx.observe_window_activation(window, |this: &mut Self, window, cx| {
+            if window.is_window_active() && this.modal.is_none() {
+                this.reload(cx);
+            }
+        }));
+
+        let mut ws = Workspace {
+            focus: cx.focus_handle(),
+            repo: None,
+            snap: Snapshot::default(),
+            loading: false,
+            load_generation: 0,
+            tab: Tab::Log,
+            settings: Settings::load(),
+            log_filter: LogFilter::default(),
+            log_since_label: "Date",
+            search,
+            log_rows: Vec::new(),
+            log_sel: None,
+            log_detail: None,
+            log_scroll: UniformListScrollHandle::new(),
+            collapsed: HashSet::new(),
+            commit_checked: HashSet::new(),
+            known_paths: HashSet::new(),
+            commit_file: None,
+            commit_diff: None,
+            diff_unified: false,
+            ignore_ws: false,
+            commit_msg,
+            amend: false,
+            saved_msg: None,
+            stash_mode: StashMode::Stashes,
+            stash_sel: 0,
+            stash_files: Vec::new(),
+            stash_file_sel: 0,
+            stash_diff: None,
+            shelf_patches: Vec::new(),
+            reinstate_index: false,
+            rebase: None,
+            merge_branch: None,
+            merge_opts: MergeOpts { no_ff: true, ..Default::default() },
+            merge_msg,
+            merge_preview: None,
+            merge_msg_auto: true,
+            conflict_sel: None,
+            conflict_doc: None,
+            branch_popup: false,
+            branch_search,
+            branch_page_search,
+            branch_sub: None,
+            menu: None,
+            modal: None,
+            toast: None,
+            toast_counter: 0,
+            busy: None,
+            last_fetch: None,
+            _subs: subs,
+            modal_sub: None,
+        };
+
+        let start = path.or_else(|| ws.settings.recent.first().cloned()).or_else(|| std::env::current_dir().ok());
+        if let Some(p) = start {
+            ws.open_repo(p, window, cx, false);
+        }
+        ws
+    }
+
+    // ------------------------------------------------------------- loading
+
+    pub fn open_repo(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>, report: bool) {
+        match Repo::open(&path) {
+            Ok(repo) => {
+                let root = repo.root.clone();
+                self.settings.recent.retain(|p| p != &root);
+                self.settings.recent.insert(0, root);
+                self.settings.recent.truncate(12);
+                self.settings.save();
+                window.set_window_title(&format!("{} — GitLane", repo.name()));
+                self.repo = Some(repo);
+                self.snap = Snapshot::default();
+                self.log_filter = LogFilter::default();
+                self.log_since_label = "Date";
+                self.log_sel = None;
+                self.log_detail = None;
+                self.commit_checked.clear();
+                self.known_paths.clear();
+                self.commit_file = None;
+                self.commit_diff = None;
+                self.rebase = None;
+                self.merge_branch = None;
+                self.merge_preview = None;
+                self.conflict_sel = None;
+                self.conflict_doc = None;
+                self.stash_sel = 0;
+                self.tab = Tab::Log;
+                self.reload(cx);
+            }
+            Err(e) => {
+                if report {
+                    self.show_toast(e.to_string(), true, cx);
+                }
+            }
+        }
+    }
+
+    pub fn reload(&mut self, cx: &mut Context<Self>) {
+        let Some(repo) = self.repo.clone() else { return };
+        self.load_generation += 1;
+        let generation = self.load_generation;
+        let filter = self.log_filter.clone();
+        self.loading = true;
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let snap = cx
+                .background_executor()
+                .spawn(async move { load_snapshot(&repo, &filter) })
+                .await;
+            this.update(cx, |this, cx| {
+                if this.load_generation != generation {
+                    return;
+                }
+                this.loading = false;
+                this.apply_snapshot(snap, cx);
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn apply_snapshot(&mut self, snap: Snapshot, cx: &mut Context<Self>) {
+        if let Some(err) = &snap.error {
+            if self.snap.error.as_ref() != Some(err) {
+                self.show_toast(err.clone(), true, cx);
+            }
+        }
+        self.snap = snap;
+
+        // Default selection for newly seen changed files: tracked changes on, untracked off.
+        let current: HashSet<String> = self.snap.status.iter().map(|f| f.path.clone()).collect();
+        for f in &self.snap.status {
+            if !self.known_paths.contains(&f.path) && f.status != FileStatus::Untracked {
+                self.commit_checked.insert(f.path.clone());
+            }
+        }
+        self.commit_checked.retain(|p| current.contains(p));
+        self.known_paths = current;
+        if self.commit_file.as_ref().map_or(true, |p| !self.known_paths.contains(p)) {
+            self.commit_file = self.snap.status.first().map(|f| f.path.clone());
+        }
+        self.load_commit_diff(cx);
+
+        self.apply_search(cx);
+        // The selected commit may have been rewritten (rebase, amend): fall back to HEAD.
+        if let Some(sel) = &self.log_sel {
+            if !self.snap.commits.iter().any(|c| &c.hash == sel) {
+                self.log_sel = None;
+            }
+        }
+        // Branch membership can change after any operation; always refresh the detail.
+        self.log_detail = None;
+        if self.log_sel.is_none() {
+            let head = self.snap.head_hash.clone();
+            self.log_sel = head.or_else(|| self.snap.commits.first().map(|c| c.hash.clone()));
+        }
+        self.load_log_detail();
+
+        // stash/shelf
+        self.load_stash_detail();
+
+        // conflicts
+        if self.conflict_sel.as_ref().map_or(true, |p| !self.snap.conflicts.contains(p)) {
+            self.conflict_sel = self.snap.conflicts.first().cloned();
+            self.conflict_doc = None;
+        }
+        if self.conflict_doc.as_ref().map(|d| Some(&d.path) != self.conflict_sel.as_ref()).unwrap_or(true) {
+            self.load_conflict_doc();
+        }
+
+        // merge
+        if self.merge_branch.is_none() {
+            self.merge_branch = self
+                .snap
+                .default_branch
+                .clone()
+                .filter(|b| Some(b) != self.snap.head_branch.as_ref());
+        }
+        self.load_merge_preview(cx);
+
+        // rebase plan refers to old commits after HEAD moved; rebuild lazily.
+        if let Some(plan) = &self.rebase {
+            let tip_matches = plan.rows.last().map(|r| Some(&r.commit.hash) == self.snap.head_hash.as_ref()).unwrap_or(true);
+            if !tip_matches {
+                self.rebase = None;
+            }
+        }
+        if self.tab == Tab::Rebase && self.rebase.is_none() {
+            self.build_default_rebase_plan(cx);
+        }
+        if self.tab == Tab::Conflicts && self.snap.conflicts.is_empty() && self.snap.op() == OpState::None {
+            // nothing to show; keep tab but view renders empty state
+        }
+        cx.notify();
+    }
+
+    // ---------------------------------------------------------- operations
+
+    /// Run a git operation on a background thread, then report and reload.
+    pub fn run_git<F>(&mut self, label: impl Into<String>, cx: &mut Context<Self>, f: F)
+    where
+        F: FnOnce(&Repo) -> Result<String> + Send + 'static,
+    {
+        self.run_git_then(label, cx, f, |_, _, _| {});
+    }
+
+    pub fn run_git_then<F, D>(&mut self, label: impl Into<String>, cx: &mut Context<Self>, f: F, done: D)
+    where
+        F: FnOnce(&Repo) -> Result<String> + Send + 'static,
+        D: FnOnce(&mut Self, &Result<String>, &mut Context<Self>) + 'static,
+    {
+        let Some(repo) = self.repo.clone() else { return };
+        let label: String = label.into();
+        self.busy = Some(label.clone());
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let result = cx.background_executor().spawn(async move { f(&repo) }).await;
+            this.update(cx, |this, cx| {
+                this.busy = None;
+                match &result {
+                    Ok(out) => {
+                        let out = out.trim();
+                        let msg = if out.is_empty() || out.lines().count() > 3 {
+                            format!("{label}: done")
+                        } else {
+                            format!("{label}: {out}")
+                        };
+                        this.show_toast(msg, false, cx);
+                    }
+                    Err(e) => this.show_toast(format!("{label} failed:\n{e}"), true, cx),
+                }
+                done(this, &result, cx);
+                this.reload(cx);
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    pub fn show_toast(&mut self, message: impl Into<String>, error: bool, cx: &mut Context<Self>) {
+        self.toast_counter += 1;
+        let id = self.toast_counter;
+        self.toast = Some(Toast { message: message.into(), error, id });
+        cx.notify();
+        let delay = if error { 12 } else { 5 };
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(Duration::from_secs(delay)).await;
+            this.update(cx, |this, cx| {
+                if this.toast.as_ref().map(|t| t.id) == Some(id) {
+                    this.toast = None;
+                    cx.notify();
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    pub fn switch_tab(&mut self, tab: Tab, window: &mut Window, cx: &mut Context<Self>) {
+        self.tab = tab;
+        self.close_overlays(window, cx);
+        match tab {
+            Tab::Rebase if self.rebase.is_none() => self.build_default_rebase_plan(cx),
+            Tab::Merge => self.load_merge_preview(cx),
+            Tab::Conflicts => self.load_conflict_doc(),
+            Tab::Branches => window.focus(&self.branch_page_search.focus_handle(cx)),
+            Tab::Commit => window.focus(&self.commit_msg.focus_handle(cx)),
+            _ => {}
+        }
+        cx.notify();
+    }
+
+    pub fn close_overlays(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.menu = None;
+        self.branch_popup = false;
+        self.branch_sub = None;
+        if self.modal.is_some() {
+            self.modal = None;
+            self.modal_sub = None;
+        }
+        window.focus(&self.focus);
+        cx.notify();
+    }
+
+    pub fn open_menu(&mut self, position: Point<Pixels>, items: Vec<MenuItem>, cx: &mut Context<Self>) {
+        self.menu = Some(Menu { position, items, min_width: 200. });
+        cx.notify();
+    }
+
+    pub fn open_input(
+        &mut self,
+        title: impl Into<String>,
+        message: Option<String>,
+        initial: &str,
+        confirm: impl Into<String>,
+        purpose: InputPurpose,
+        flags: Vec<(String, bool)>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.menu = None;
+        self.branch_popup = false;
+        self.branch_sub = None;
+        let input = cx.new(|cx| TextInput::new(cx, "", false));
+        input.update(cx, |i, cx| {
+            i.set_text(initial, cx);
+            i.select_all_text(cx);
+        });
+        window.focus(&input.focus_handle(cx));
+        self.modal_sub = Some(cx.subscribe_in(&input, window, |this: &mut Self, _, ev: &InputEvent, window, cx| match ev {
+            InputEvent::Submit => this.confirm_modal(window, cx),
+            InputEvent::Cancel => this.close_overlays(window, cx),
+            _ => {}
+        }));
+        self.modal = Some(Modal::Input {
+            title: title.into(),
+            message,
+            input,
+            confirm: confirm.into(),
+            purpose,
+            flags,
+        });
+        cx.notify();
+    }
+
+    pub fn open_confirm(
+        &mut self,
+        title: impl Into<String>,
+        message: impl Into<String>,
+        confirm: impl Into<String>,
+        danger: bool,
+        purpose: ConfirmPurpose,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.menu = None;
+        self.branch_popup = false;
+        self.branch_sub = None;
+        self.modal = Some(Modal::Confirm {
+            title: title.into(),
+            message: message.into(),
+            confirm: confirm.into(),
+            danger,
+            purpose,
+        });
+        window.focus(&self.focus);
+        cx.notify();
+    }
+
+    pub fn open_diff_modal(
+        &mut self,
+        title: String,
+        from: String,
+        to: Option<String>,
+        files: Vec<ChangedFile>,
+        selected: usize,
+        cx: &mut Context<Self>,
+    ) {
+        self.menu = None;
+        self.branch_popup = false;
+        self.branch_sub = None;
+        self.modal = Some(Modal::Diff { title, files, selected, from, to, diff: None, unified: false });
+        self.load_modal_diff(cx);
+    }
+
+    pub fn load_modal_diff(&mut self, cx: &mut Context<Self>) {
+        let Some(repo) = self.repo.clone() else { return };
+        let ignore_ws = self.ignore_ws;
+        if let Some(Modal::Diff { files, selected, from, to, diff, .. }) = &mut self.modal {
+            if let Some(f) = files.get(*selected) {
+                let text = if from == "<commit>" {
+                    repo.commit_file_diff(to.as_deref().unwrap_or("HEAD"), &f.path, ignore_ws)
+                } else {
+                    repo.diff_revs(from, to.as_deref(), &f.path, ignore_ws)
+                };
+                *diff = Some(match text {
+                    Ok(t) => diff::parse(&t),
+                    Err(_) => FileDiff::default(),
+                });
+            }
+        }
+        cx.notify();
+    }
+
+    pub fn confirm_modal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(modal) = self.modal.take() else { return };
+        self.modal_sub = None;
+        window.focus(&self.focus);
+        match modal {
+            Modal::Input { input, purpose, flags, .. } => {
+                let text = input.read(cx).text();
+                let flag = |i: usize| flags.get(i).map(|f| f.1).unwrap_or(false);
+                let value = text.trim().to_string();
+                match purpose {
+                    InputPurpose::NewBranch { from } => {
+                        if value.is_empty() {
+                            return;
+                        }
+                        let checkout = flag(0);
+                        self.run_git(format!("Create branch {value}"), cx, move |r| {
+                            if checkout {
+                                r.run(["switch", "-c", &value, &from])
+                            } else {
+                                r.run(["branch", &value, &from])
+                            }
+                        });
+                    }
+                    InputPurpose::RenameBranch { old } => {
+                        if value.is_empty() || value == old {
+                            return;
+                        }
+                        self.run_git(format!("Rename {old}"), cx, move |r| r.run(["branch", "-m", &old, &value]));
+                    }
+                    InputPurpose::CheckoutRevision => {
+                        if value.is_empty() {
+                            return;
+                        }
+                        self.run_git(format!("Checkout {value}"), cx, move |r| r.run(["checkout", &value]));
+                    }
+                    InputPurpose::EditMessage { hash } => {
+                        if value.is_empty() {
+                            return;
+                        }
+                        let msg = text.clone();
+                        self.run_git("Edit message", cx, move |r| r.reword(&hash, &msg));
+                    }
+                    InputPurpose::StashBranch { reference } => {
+                        if value.is_empty() {
+                            return;
+                        }
+                        self.run_git(format!("Unstash as branch {value}"), cx, move |r| {
+                            r.run(["stash", "branch", &value, &reference])
+                        });
+                    }
+                    InputPurpose::NewTag { at } => {
+                        if value.is_empty() {
+                            return;
+                        }
+                        self.run_git(format!("Create tag {value}"), cx, move |r| r.run(["tag", &value, &at]));
+                    }
+                    InputPurpose::PathFilter => {
+                        self.log_filter.path = if value.is_empty() { None } else { Some(value) };
+                        self.log_sel = None;
+                        self.reload(cx);
+                    }
+                    InputPurpose::Stash => {
+                        let keep = flag(0);
+                        let untracked = flag(1);
+                        self.run_git("Stash changes", cx, move |r| r.stash_push(&value, keep, untracked));
+                    }
+                    InputPurpose::Shelve { files } => {
+                        self.run_git_then(
+                            "Shelve changes",
+                            cx,
+                            move |r| r.shelve(&value, &files).map(|_| String::new()),
+                            |this, res, cx| {
+                                if res.is_ok() {
+                                    this.stash_mode = StashMode::Shelf;
+                                    this.stash_sel = 0;
+                                    cx.notify();
+                                }
+                            },
+                        );
+                    }
+                }
+            }
+            Modal::Confirm { purpose, .. } => match purpose {
+                ConfirmPurpose::DeleteBranch(name, force) => {
+                    self.run_git(format!("Delete {name}"), cx, move |r| {
+                        r.run(["branch", if force { "-D" } else { "-d" }, &name])
+                    });
+                }
+                ConfirmPurpose::DeleteRemoteBranch(name) => {
+                    self.run_git(format!("Delete {name}"), cx, move |r| {
+                        let (remote, branch) = name.split_once('/').unwrap_or(("origin", name.as_str()));
+                        r.run(["push", remote, "--delete", branch])
+                    });
+                }
+                ConfirmPurpose::DeleteTag(name) => {
+                    self.run_git(format!("Delete tag {name}"), cx, move |r| r.run(["tag", "-d", &name]));
+                }
+                ConfirmPurpose::DropStash(reference) => {
+                    self.run_git(format!("Drop {reference}"), cx, move |r| r.run(["stash", "drop", &reference]));
+                    self.stash_sel = self.stash_sel.saturating_sub(1);
+                }
+                ConfirmPurpose::DeleteShelf(i) => {
+                    if let Some(e) = self.snap.shelves.get(i).cloned() {
+                        self.run_git("Delete shelf", cx, move |r| r.delete_shelf(&e).map(|_| String::new()));
+                        self.stash_sel = self.stash_sel.saturating_sub(1);
+                    }
+                }
+                ConfirmPurpose::Discard(paths) => {
+                    let files: Vec<ChangedFile> = self
+                        .snap
+                        .status
+                        .iter()
+                        .filter(|f| paths.contains(&f.path))
+                        .cloned()
+                        .collect();
+                    self.run_git("Rollback", cx, move |r| r.discard(&files).map(|_| String::new()));
+                }
+                ConfirmPurpose::Reset(hash, mode) => {
+                    self.run_git(format!("Reset ({mode})"), cx, move |r| r.run(["reset", &format!("--{mode}"), &hash]));
+                }
+                ConfirmPurpose::AbortOp => self.abort_operation(cx),
+            },
+            Modal::Diff { .. } => {}
+        }
+        cx.notify();
+    }
+
+    pub fn abort_operation(&mut self, cx: &mut Context<Self>) {
+        let op = self.snap.op();
+        let cmd = match op {
+            OpState::Merging => "merge",
+            OpState::Rebasing => "rebase",
+            OpState::CherryPicking => "cherry-pick",
+            OpState::Reverting => "revert",
+            OpState::None => return,
+        };
+        self.conflict_doc = None;
+        self.run_git(format!("Abort {cmd}"), cx, move |r| r.run([cmd, "--abort"]));
+    }
+
+    pub fn continue_operation(&mut self, cx: &mut Context<Self>) {
+        let op = self.snap.op();
+        let env = [("GIT_EDITOR", "true".to_string())];
+        match op {
+            OpState::Merging => self.run_git("Commit merge", cx, move |r| r.run_env(["commit", "--no-edit"], &env)),
+            OpState::Rebasing => self.run_git("Continue rebase", cx, move |r| r.run_env(["rebase", "--continue"], &env)),
+            OpState::CherryPicking => {
+                self.run_git("Continue cherry-pick", cx, move |r| r.run_env(["cherry-pick", "--continue"], &env))
+            }
+            OpState::Reverting => self.run_git("Continue revert", cx, move |r| r.run_env(["revert", "--continue"], &env)),
+            OpState::None => {}
+        }
+    }
+
+    pub fn after_conflicting_op(this: &mut Self, res: &Result<String>, cx: &mut Context<Self>) {
+        if let Err(e) = res {
+            let e = e.to_string();
+            if e.contains("CONFLICT") || e.contains("conflict") {
+                this.tab = Tab::Conflicts;
+                this.conflict_doc = None;
+                this.conflict_sel = None;
+                cx.notify();
+            }
+        }
+    }
+
+    pub fn do_fetch(&mut self, cx: &mut Context<Self>) {
+        self.run_git_then(
+            "Fetch",
+            cx,
+            |r| r.run(["fetch", "--all", "--prune", "--tags"]),
+            |this, res, _| {
+                if res.is_ok() {
+                    this.last_fetch = Some(ui::clock_now());
+                }
+            },
+        );
+    }
+
+    pub fn do_pull(&mut self, cx: &mut Context<Self>) {
+        self.run_git_then("Pull", cx, |r| r.run(["pull", "--no-edit"]), Self::after_conflicting_op);
+    }
+
+    pub fn do_push(&mut self, cx: &mut Context<Self>) {
+        let has_upstream = self.snap.upstream.is_some();
+        let remote = self.snap.branches.remotes.first().cloned().unwrap_or_else(|| "origin".into());
+        self.run_git("Push", cx, move |r| {
+            if has_upstream {
+                r.run(["push"])
+            } else {
+                r.run(["push", "-u", &remote, "HEAD"])
+            }
+        });
+    }
+
+    pub fn do_commit(&mut self, and_push: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let message = self.commit_msg.read(cx).text();
+        if message.trim().is_empty() {
+            self.show_toast("Enter a commit message first.", true, cx);
+            window.focus(&self.commit_msg.focus_handle(cx));
+            return;
+        }
+        let mut paths: Vec<String> = Vec::new();
+        for f in &self.snap.status {
+            if self.commit_checked.contains(&f.path) {
+                paths.push(f.path.clone());
+                if let Some(o) = &f.old_path {
+                    paths.push(o.clone());
+                }
+            }
+        }
+        let amend = self.amend;
+        if paths.is_empty() && !amend && self.snap.op() == OpState::None {
+            self.show_toast("Select at least one file to commit.", true, cx);
+            return;
+        }
+        let has_upstream = self.snap.upstream.is_some();
+        let remote = self.snap.branches.remotes.first().cloned().unwrap_or_else(|| "origin".into());
+        self.run_git_then(
+            if and_push { "Commit and push" } else { "Commit" },
+            cx,
+            move |r| {
+                let out = r.commit(&message, &paths, amend)?;
+                if and_push {
+                    if has_upstream {
+                        r.run(["push"])?;
+                    } else {
+                        r.run(["push", "-u", &remote, "HEAD"])?;
+                    }
+                }
+                Ok(out.lines().next().unwrap_or_default().to_string())
+            },
+            |this, res, cx| {
+                if res.is_ok() {
+                    this.commit_msg.update(cx, |i, cx| i.set_text("", cx));
+                    this.amend = false;
+                    this.saved_msg = None;
+                }
+            },
+        );
+    }
+
+    // ------------------------------------------------------------- dispatch
+
+    pub fn dispatch(&mut self, act: Act, window: &mut Window, cx: &mut Context<Self>) {
+        self.menu = None;
+        self.branch_popup = false;
+        self.branch_sub = None;
+        let current = self.snap.current();
+        match act {
+            Act::CopyHash(h) => {
+                cx.write_to_clipboard(ClipboardItem::new_string(h.clone()));
+                self.show_toast(format!("Copied {}", &h[..h.len().min(12)]), false, cx);
+            }
+            Act::CheckoutRevision(h) => {
+                self.run_git(format!("Checkout {}", &h[..h.len().min(7)]), cx, move |r| r.run(["checkout", "--detach", &h]))
+            }
+            Act::NewBranchAt(h) => self.open_input(
+                "New Branch",
+                Some(format!("Create a branch at {}", &h[..h.len().min(7)])),
+                "",
+                "Create",
+                InputPurpose::NewBranch { from: h },
+                vec![("Checkout branch".into(), true)],
+                window,
+                cx,
+            ),
+            Act::NewTagAt(h) => self.open_input(
+                "New Tag",
+                Some(format!("Create a tag at {}", &h[..h.len().min(7)])),
+                "",
+                "Create Tag",
+                InputPurpose::NewTag { at: h },
+                vec![],
+                window,
+                cx,
+            ),
+            Act::CherryPick(h) => self.run_git_then(
+                format!("Cherry-pick {}", &h[..h.len().min(7)]),
+                cx,
+                move |r| r.run(["cherry-pick", &h]),
+                Self::after_conflicting_op,
+            ),
+            Act::Revert(h) => self.run_git_then(
+                format!("Revert {}", &h[..h.len().min(7)]),
+                cx,
+                move |r| r.run(["revert", "--no-edit", &h]),
+                Self::after_conflicting_op,
+            ),
+            Act::EditMessage(h) => {
+                let msg = self.repo.as_ref().and_then(|r| r.commit_message(&h).ok()).unwrap_or_default();
+                self.open_input(
+                    "Edit Commit Message",
+                    Some(format!(
+                        "Commit {}. Commits after it are rewritten.",
+                        &h[..h.len().min(7)]
+                    )),
+                    &msg.lines().next().unwrap_or_default().to_string(),
+                    "Save",
+                    InputPurpose::EditMessage { hash: h },
+                    vec![],
+                    window,
+                    cx,
+                );
+                // Keep the body: append it back when saving (single-line field edits the subject).
+                if let Some(Modal::Input { input, .. }) = &self.modal {
+                    let body: String = msg.splitn(2, '\n').nth(1).unwrap_or_default().to_string();
+                    if !body.trim().is_empty() {
+                        let input = input.clone();
+                        self.modal_sub = Some(cx.subscribe_in(&input, window, move |this: &mut Self, inp, ev: &InputEvent, window, cx| match ev {
+                            InputEvent::Submit => {
+                                let subject = inp.read(cx).text();
+                                inp.update(cx, |i, cx| i.set_text(format!("{subject}\n{body}"), cx));
+                                this.confirm_modal(window, cx);
+                            }
+                            InputEvent::Cancel => this.close_overlays(window, cx),
+                            _ => {}
+                        }));
+                    }
+                }
+            }
+            Act::RebaseFrom(h) => {
+                self.build_rebase_plan_from(&h, cx);
+                self.tab = Tab::Rebase;
+            }
+            Act::ResetTo(h, mode) => self.open_confirm(
+                format!("Reset {current}"),
+                format!(
+                    "Reset the current branch to {} using --{mode}.{}",
+                    &h[..h.len().min(7)],
+                    if mode == "hard" { " Uncommitted changes will be lost." } else { "" }
+                ),
+                "Reset",
+                mode == "hard",
+                ConfirmPurpose::Reset(h, mode),
+                window,
+                cx,
+            ),
+            Act::ShowCommitDiff(h, file) => {
+                let files = self.repo.as_ref().and_then(|r| r.commit_files(&h).ok()).unwrap_or_default();
+                let sel = file.and_then(|f| files.iter().position(|x| x.path == f)).unwrap_or(0);
+                let subject = self
+                    .snap
+                    .commits
+                    .iter()
+                    .find(|c| c.hash == h)
+                    .map(|c| c.subject.clone())
+                    .unwrap_or_default();
+                self.open_diff_modal(format!("{} · {}", &h[..h.len().min(7)], subject), "<commit>".into(), Some(h), files, sel, cx);
+            }
+            Act::Checkout(b) => {
+                self.run_git(format!("Checkout {b}"), cx, move |r| r.run(["switch", &b]))
+            }
+            Act::CheckoutRemote(rb) => {
+                let local = rb.split_once('/').map(|x| x.1.to_string()).unwrap_or(rb.clone());
+                let exists = self.snap.branches.local.iter().any(|b| b.name == local);
+                self.run_git(format!("Checkout {rb}"), cx, move |r| {
+                    if exists {
+                        r.run(["switch", &local])
+                    } else {
+                        r.run(["switch", "-c", &local, "--track", &rb])
+                    }
+                })
+            }
+            Act::NewBranchFrom(b) => self.open_input(
+                "New Branch",
+                Some(format!("Create a branch from '{b}'")),
+                "",
+                "Create",
+                InputPurpose::NewBranch { from: b },
+                vec![("Checkout branch".into(), true)],
+                window,
+                cx,
+            ),
+            Act::CheckoutAndRebase(b) => {
+                let onto = current.clone();
+                self.run_git_then(
+                    format!("Checkout {b} and rebase onto {onto}"),
+                    cx,
+                    move |r| {
+                        r.run(["switch", &b])?;
+                        r.run(["rebase", &onto])
+                    },
+                    Self::after_conflicting_op,
+                )
+            }
+            Act::Compare(b) => {
+                self.log_filter.revision = Some(format!("{current}...{b}"));
+                self.log_sel = None;
+                self.tab = Tab::Log;
+                self.reload(cx);
+            }
+            Act::DiffWithWorking(b) => {
+                let files = self.repo.as_ref().and_then(|r| r.diff_names(&b, None).ok()).unwrap_or_default();
+                if files.is_empty() {
+                    self.show_toast(format!("No differences between {b} and the working tree."), false, cx);
+                } else {
+                    self.open_diff_modal(format!("{b} ↔ working tree"), b, None, files, 0, cx);
+                }
+            }
+            Act::RebaseCurrentOnto(b) => self.run_git_then(
+                format!("Rebase {current} onto {b}"),
+                cx,
+                move |r| r.run(["rebase", &b]),
+                Self::after_conflicting_op,
+            ),
+            Act::MergeIntoCurrent(b) => {
+                self.merge_branch = Some(b);
+                self.merge_msg_auto = true;
+                self.tab = Tab::Merge;
+                self.load_merge_preview(cx);
+            }
+            Act::PushBranch(b) => {
+                let remote = self.snap.branches.remotes.first().cloned().unwrap_or_else(|| "origin".into());
+                self.run_git(format!("Push {b}"), cx, move |r| r.run(["push", "-u", &remote, &b]))
+            }
+            Act::RenameBranch(b) => self.open_input(
+                "Rename Branch",
+                Some(format!("New name for '{b}'")),
+                &b.clone(),
+                "Rename",
+                InputPurpose::RenameBranch { old: b },
+                vec![],
+                window,
+                cx,
+            ),
+            Act::DeleteBranch(b) => {
+                let merged = self
+                    .repo
+                    .as_ref()
+                    .and_then(|r| r.run(["branch", "--merged", "HEAD", "--format=%(refname:short)"]).ok())
+                    .map(|s| s.lines().any(|l| l.trim() == b))
+                    .unwrap_or(false);
+                self.open_confirm(
+                    "Delete Branch",
+                    if merged {
+                        format!("Delete local branch '{b}'?")
+                    } else {
+                        format!("'{b}' is not fully merged. Delete it anyway? Its commits may be lost.")
+                    },
+                    "Delete",
+                    true,
+                    ConfirmPurpose::DeleteBranch(b, !merged),
+                    window,
+                    cx,
+                )
+            }
+            Act::DeleteRemoteBranch(b) => self.open_confirm(
+                "Delete Remote Branch",
+                format!("Delete '{b}' on the remote server?"),
+                "Delete",
+                true,
+                ConfirmPurpose::DeleteRemoteBranch(b),
+                window,
+                cx,
+            ),
+            Act::DeleteTag(t) => self.open_confirm(
+                "Delete Tag",
+                format!("Delete local tag '{t}'?"),
+                "Delete",
+                true,
+                ConfirmPurpose::DeleteTag(t),
+                window,
+                cx,
+            ),
+            Act::PushTag(t) => {
+                let remote = self.snap.branches.remotes.first().cloned().unwrap_or_else(|| "origin".into());
+                self.run_git(format!("Push tag {t}"), cx, move |r| r.run(["push", &remote, &format!("refs/tags/{t}")]))
+            }
+            Act::PromptNewBranch => {
+                let from = self.snap.head_branch.clone().unwrap_or_else(|| "HEAD".into());
+                self.dispatch(Act::NewBranchFrom(from), window, cx);
+            }
+            Act::PromptCheckoutRevision => self.open_input(
+                "Checkout Tag or Revision",
+                Some("Enter a tag, branch, or commit hash.".into()),
+                "",
+                "Checkout",
+                InputPurpose::CheckoutRevision,
+                vec![],
+                window,
+                cx,
+            ),
+            Act::SetLogBranch(b) => {
+                self.log_filter.revision = b;
+                self.log_sel = None;
+                self.reload(cx);
+            }
+            Act::SetLogAuthor(a) => {
+                self.log_filter.author = a;
+                self.log_sel = None;
+                self.reload(cx);
+            }
+            Act::SetLogSince(s, label) => {
+                self.log_filter.since = s;
+                self.log_since_label = label;
+                self.log_sel = None;
+                self.reload(cx);
+            }
+            Act::PromptPathFilter => {
+                let current = self.log_filter.path.clone().unwrap_or_default();
+                self.open_input(
+                    "Filter by Path",
+                    Some("Show only commits touching this file or folder (relative to the repository root).".into()),
+                    &current,
+                    "Apply",
+                    InputPurpose::PathFilter,
+                    vec![],
+                    window,
+                    cx,
+                );
+            }
+            Act::ClearPathFilter => {
+                self.log_filter.path = None;
+                self.reload(cx);
+            }
+            Act::OpenRepoPicker => {
+                let rx = cx.prompt_for_paths(PathPromptOptions {
+                    files: false,
+                    directories: true,
+                    multiple: false,
+                    prompt: Some("Open Repository".into()),
+                });
+                cx.spawn_in(window, async move |this, cx| {
+                    if let Ok(Ok(Some(paths))) = rx.await {
+                        if let Some(p) = paths.into_iter().next() {
+                            this.update_in(cx, |this, window, cx| this.open_repo(p, window, cx, true)).ok();
+                        }
+                    }
+                })
+                .detach();
+            }
+            Act::OpenRepo(p) => self.open_repo(p, window, cx, true),
+            Act::SetRebaseAction(i, a) => {
+                if let Some(plan) = &mut self.rebase {
+                    if let Some(row) = plan.rows.get_mut(i) {
+                        row.action = a;
+                        plan.selected = i;
+                        if a == RebaseAction::Reword {
+                            window.focus(&row.message.focus_handle(cx));
+                        }
+                    }
+                }
+            }
+            Act::SetRebaseOnto(b) => {
+                self.build_rebase_plan_onto(&b, cx);
+            }
+            Act::SetMergeBranch(b) => {
+                self.merge_branch = Some(b);
+                self.merge_msg_auto = true;
+                self.load_merge_preview(cx);
+            }
+            Act::DiscardFiles(paths) => {
+                let n = paths.len();
+                self.open_confirm(
+                    "Rollback Changes",
+                    format!("Discard local changes in {n} file{}? This cannot be undone.", if n == 1 { "" } else { "s" }),
+                    "Rollback",
+                    true,
+                    ConfirmPurpose::Discard(paths),
+                    window,
+                    cx,
+                );
+            }
+            Act::PromptStash => {
+                let msg = self.commit_msg.read(cx).text().lines().next().unwrap_or_default().to_string();
+                self.open_input(
+                    "Stash Changes",
+                    Some(format!("Put local changes on {current} aside.")),
+                    &msg,
+                    "Stash",
+                    InputPurpose::Stash,
+                    vec![("Keep index".into(), false), ("Include untracked files".into(), true)],
+                    window,
+                    cx,
+                );
+            }
+            Act::PromptShelve => {
+                let files: Vec<ChangedFile> = self
+                    .snap
+                    .status
+                    .iter()
+                    .filter(|f| self.commit_checked.contains(&f.path))
+                    .cloned()
+                    .collect();
+                let n = if files.is_empty() { self.snap.status.len() } else { files.len() };
+                let msg = self.commit_msg.read(cx).text().lines().next().unwrap_or_default().to_string();
+                self.open_input(
+                    "Shelve Changes",
+                    Some(format!("Save {n} file{} as a temporary commit (patch) and revert them.", if n == 1 { "" } else { "s" })),
+                    &msg,
+                    "Shelve",
+                    InputPurpose::Shelve { files },
+                    vec![],
+                    window,
+                    cx,
+                );
+            }
+        }
+        cx.notify();
+    }
+
+    // ------------------------------------------------------------ menus
+
+    pub fn commit_menu_items(&self, hash: &str) -> Vec<MenuItem> {
+        let h = hash.to_string();
+        let is_head = self.snap.head_hash.as_deref() == Some(hash);
+        let mut items = vec![
+            MenuItem::new("Copy Revision Number", Act::CopyHash(h.clone())),
+            MenuItem::new("Show Diff", Act::ShowCommitDiff(h.clone(), None)),
+            MenuItem::sep(),
+            MenuItem::new("Cherry-Pick", Act::CherryPick(h.clone())),
+            MenuItem::new("Revert Commit", Act::Revert(h.clone())),
+            MenuItem::new("Edit Commit Message…", Act::EditMessage(h.clone())),
+            MenuItem::new("Interactively Rebase from Here…", Act::RebaseFrom(h.clone())).hint("Squash, fixup, drop"),
+            MenuItem::sep(),
+            MenuItem::new("Checkout Revision", Act::CheckoutRevision(h.clone())),
+            MenuItem::new("New Branch…", Act::NewBranchAt(h.clone())),
+            MenuItem::new("New Tag…", Act::NewTagAt(h.clone())),
+        ];
+        if !is_head {
+            items.push(MenuItem::sep());
+            items.push(MenuItem::new("Reset Current Branch to Here (soft)", Act::ResetTo(h.clone(), "soft")));
+            items.push(MenuItem::new("Reset Current Branch to Here (mixed)", Act::ResetTo(h.clone(), "mixed")));
+            items.push(MenuItem::new("Reset Current Branch to Here (hard)", Act::ResetTo(h, "hard")).danger());
+        }
+        items
+    }
+
+    pub fn branch_menu_items(&self, name: &str, remote: bool) -> Vec<MenuItem> {
+        let cur = self.snap.current();
+        let n = name.to_string();
+        let is_current = !remote && self.snap.head_branch.as_deref() == Some(name);
+        let mut items = Vec::new();
+        if !is_current {
+            items.push(MenuItem::new("Checkout", if remote { Act::CheckoutRemote(n.clone()) } else { Act::Checkout(n.clone()) }));
+        }
+        items.push(MenuItem::new(format!("New Branch from ‘{name}’…"), Act::NewBranchFrom(n.clone())));
+        if !is_current && !remote {
+            items.push(MenuItem::new(format!("Checkout and Rebase onto ‘{cur}’"), Act::CheckoutAndRebase(n.clone())));
+        }
+        items.push(MenuItem::sep());
+        if !is_current {
+            items.push(MenuItem::new(format!("Compare with ‘{cur}’"), Act::Compare(n.clone())));
+        }
+        items.push(MenuItem::new("Show Diff with Working Tree", Act::DiffWithWorking(n.clone())));
+        if !is_current {
+            items.push(MenuItem::sep());
+            items.push(MenuItem::new(format!("Rebase ‘{cur}’ onto ‘{name}’"), Act::RebaseCurrentOnto(n.clone())).hint("→"));
+            items.push(MenuItem::new(format!("Merge ‘{name}’ into ‘{cur}’"), Act::MergeIntoCurrent(n.clone())).hint("→"));
+        }
+        items.push(MenuItem::sep());
+        if remote {
+            items.push(MenuItem::new("Delete on Remote…", Act::DeleteRemoteBranch(n)).danger());
+        } else {
+            items.push(MenuItem::new("Push…", Act::PushBranch(n.clone())));
+            items.push(MenuItem::new("Rename…", Act::RenameBranch(n.clone())));
+            if !is_current {
+                items.push(MenuItem::new("Delete", Act::DeleteBranch(n)).danger());
+            }
+        }
+        items
+    }
+
+    pub fn tag_menu_items(&self, tag: &str) -> Vec<MenuItem> {
+        vec![
+            MenuItem::new("Checkout", Act::CheckoutRevision(tag.to_string())),
+            MenuItem::new("New Branch from Tag…", Act::NewBranchFrom(tag.to_string())),
+            MenuItem::new(format!("Merge ‘{tag}’ into ‘{}’", self.snap.current()), Act::MergeIntoCurrent(tag.to_string())),
+            MenuItem::sep(),
+            MenuItem::new("Push Tag", Act::PushTag(tag.to_string())),
+            MenuItem::new("Delete Tag", Act::DeleteTag(tag.to_string())).danger(),
+        ]
+    }
+
+    // ------------------------------------------------------------ chrome
+
+    fn render_top_bar(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let repo_name = self.repo.as_ref().map(|r| r.name()).unwrap_or_else(|| "Open repository".into());
+        let op = self.snap.op();
+        let branch_label = if op != OpState::None {
+            format!("{} · {}", self.snap.head_branch.clone().or(self.snap.rebase_head.clone()).unwrap_or_else(|| "HEAD".into()), op.label())
+        } else {
+            self.snap.current()
+        };
+        let changes = self.snap.status.len();
+        let stashes = self.snap.stashes.len() + self.snap.shelves.len();
+        let conflicts = self.snap.conflicts.len();
+
+        let tab = |this: &Self, id: &'static str, label: &'static str, t: Tab, badge: Option<(usize, gpui::Hsla)>, cx: &mut Context<Self>| {
+            let active = this.tab == t;
+            div()
+                .id(id)
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .px(px(12.))
+                .py(px(6.))
+                .rounded(px(6.))
+                .cursor_pointer()
+                .text_color(if active { theme::white() } else { theme::text_muted() })
+                .when(active, |d| d.bg(theme::active_tab()))
+                .when(!active, |d| d.hover(|s| s.bg(theme::hover()).text_color(theme::text())))
+                .child(label)
+                .when_some(badge.filter(|b| b.0 > 0), |d, (n, c)| d.child(ui::count_badge(n, c)))
+                .on_click(cx.listener(move |this, _, window, cx| this.switch_tab(t, window, cx)))
+        };
+
+        let push_n = self.snap.ahead;
+        let pull_n = self.snap.behind;
+        let busy = self.busy.is_some();
+
+        div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(px(12.))
+            .h(px(44.))
+            .px(px(12.))
+            .bg(theme::panel())
+            .border_b_1()
+            .border_color(theme::border())
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .child(
+                        div()
+                            .size(px(24.))
+                            .rounded(px(6.))
+                            .bg(theme::accent())
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(ui::icon("icons/logo.svg", 14., theme::white())),
+                    )
+                    .child(div().font_weight(gpui::FontWeight::BOLD).child("GitLane")),
+            )
+            .child(
+                div()
+                    .id("repo-button")
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .h(px(30.))
+                    .px(px(10.))
+                    .rounded(px(6.))
+                    .border_1()
+                    .border_color(theme::border_strong())
+                    .cursor_pointer()
+                    .hover(|s| s.bg(theme::hover()))
+                    .child(repo_name)
+                    .child(ui::icon("icons/chevron-down.svg", 10., theme::text()))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, ev: &MouseDownEvent, _w, cx| {
+                            let mut items: Vec<MenuItem> = vec![MenuItem::header("RECENT REPOSITORIES")];
+                            for p in this.settings.recent.iter().take(10) {
+                                let name = p.file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
+                                let current = this.repo.as_ref().map(|r| &r.root == p).unwrap_or(false);
+                                items.push(
+                                    MenuItem::new(name, Act::OpenRepo(p.clone()))
+                                        .hint(p.parent().map(|x| x.display().to_string()).unwrap_or_default())
+                                        .checked(current),
+                                );
+                            }
+                            items.push(MenuItem::sep());
+                            items.push(MenuItem::new("Open Repository…", Act::OpenRepoPicker).hint("Ctrl+O"));
+                            let pos = Point::new(ev.position.x - px(60.), px(40.));
+                            this.open_menu(pos, items, cx);
+                            cx.stop_propagation();
+                        }),
+                    ),
+            )
+            .child(
+                div()
+                    .id("branch-button")
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .h(px(30.))
+                    .px(px(10.))
+                    .rounded(px(6.))
+                    .border_1()
+                    .border_color(if op != OpState::None {
+                        theme::orange()
+                    } else if self.branch_popup {
+                        theme::accent()
+                    } else {
+                        theme::border_strong()
+                    })
+                    .when(self.branch_popup, |d| d.bg(theme::selected()))
+                    .cursor_pointer()
+                    .hover(|s| s.bg(theme::hover()))
+                    .child(ui::icon("icons/branch.svg", 14., if op != OpState::None { theme::orange() } else { theme::green() }))
+                    .child(branch_label)
+                    .child(ui::icon("icons/chevron-down.svg", 10., theme::text()))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _ev: &MouseDownEvent, window, cx| {
+                            cx.stop_propagation();
+                            if this.branch_popup {
+                                this.close_overlays(window, cx);
+                            } else {
+                                this.menu = None;
+                                this.branch_popup = true;
+                                this.branch_sub = None;
+                                this.branch_search.update(cx, |i, cx| i.set_text("", cx));
+                                window.focus(&this.branch_search.focus_handle(cx));
+                                cx.notify();
+                            }
+                        }),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .gap(px(2.))
+                    .ml(px(8.))
+                    .child(tab(self, "tab-log", "Log", Tab::Log, None, cx))
+                    .child(tab(self, "tab-commit", "Commit", Tab::Commit, Some((changes, theme::accent())), cx))
+                    .child(tab(self, "tab-stash", "Stash", Tab::Stash, Some((stashes, theme::badge_grey())), cx))
+                    .child(tab(self, "tab-rebase", "Rebase", Tab::Rebase, None, cx))
+                    .child(tab(self, "tab-merge", "Merge", Tab::Merge, None, cx))
+                    .child(tab(self, "tab-conflicts", "Conflicts", Tab::Conflicts, Some((conflicts, theme::orange_dark())), cx))
+                    .child(tab(self, "tab-branches", "Branches", Tab::Branches, None, cx)),
+            )
+            .child(div().flex_1())
+            .child(
+                div()
+                    .flex()
+                    .gap(px(6.))
+                    .child(
+                        div()
+                            .id("fetch")
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .h(px(30.))
+                            .w(px(34.))
+                            .rounded(px(6.))
+                            .border_1()
+                            .border_color(theme::border_strong())
+                            .cursor_pointer()
+                            .hover(|s| s.bg(theme::hover()))
+                            .child(ui::icon("icons/refresh.svg", 15., theme::text()))
+                            .when(busy, |d| d.opacity(0.5))
+                            .on_click(cx.listener(|this, _, _, cx| this.do_fetch(cx))),
+                    )
+                    .child(
+                        ui::button("pull", format!("Pull{}", if pull_n > 0 { format!(" {pull_n}") } else { String::new() }), Btn::Default)
+                            .on_click(cx.listener(|this, _, _, cx| this.do_pull(cx))),
+                    )
+                    .child(
+                        ui::button("push", format!("Push{}", if push_n > 0 { format!(" {push_n}") } else { String::new() }), Btn::Primary)
+                            .on_click(cx.listener(|this, _, _, cx| this.do_push(cx))),
+                    ),
+            )
+    }
+
+    fn render_status_bar(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+        let left = if let Some(b) = &self.busy {
+            format!("⟳ {b}…")
+        } else if self.loading {
+            "Loading…".into()
+        } else {
+            match self.tab {
+                Tab::Commit => {
+                    let tracked = self.snap.status.iter().filter(|f| f.status != FileStatus::Untracked).count();
+                    let un = self.snap.status.len() - tracked;
+                    format!("{tracked} modified file{}, {un} unversioned", if tracked == 1 { "" } else { "s" })
+                }
+                Tab::Stash => format!("{} local changes on {}", self.snap.status.len(), self.snap.current()),
+                _ => match &self.last_fetch {
+                    Some(t) => format!("✓ Fetched at {t}"),
+                    None => format!("{} commits", self.snap.commits.len()),
+                },
+            }
+        };
+        let track = if self.snap.upstream.is_some() {
+            format!("{} ↑{} ↓{}", self.snap.current(), self.snap.ahead, self.snap.behind)
+        } else {
+            self.snap.current()
+        };
+        let crlf = self.commit_diff.as_ref().map(|d| d.crlf).unwrap_or(false);
+        let _ = cx;
+        div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(px(18.))
+            .h(px(24.))
+            .px(px(12.))
+            .bg(theme::panel())
+            .border_t_1()
+            .border_color(theme::border())
+            .text_size(px(12.))
+            .text_color(theme::text_muted())
+            .child(left)
+            .child(track)
+            .child(div().flex_1())
+            .when_some(self.repo.as_ref(), |d, r| d.child(r.root.display().to_string()))
+            .child("UTF-8")
+            .child(if crlf { "CRLF" } else { "LF" })
+    }
+
+    fn render_menu(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let menu = self.menu.as_ref()?;
+        let items = menu.items.clone();
+        let min_w = menu.min_width;
+        let pos = menu.position;
+        Some(
+            deferred(
+                anchored()
+                    .position(pos)
+                    .snap_to_window_with_margin(px(8.))
+                    .child(render_menu_panel("ctx-menu", items, min_w, cx)),
+            )
+            .with_priority(2)
+            .into_any_element(),
+        )
+    }
+
+    fn render_toast(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let t = self.toast.as_ref()?;
+        let lines: Vec<String> = t.message.lines().take(10).map(String::from).collect();
+        Some(
+            div()
+                .absolute()
+                .bottom(px(36.))
+                .right(px(16.))
+                .max_w(px(520.))
+                .child(
+                    div()
+                        .id("toast")
+                        .flex()
+                        .flex_col()
+                        .gap(px(2.))
+                        .px(px(14.))
+                        .py(px(10.))
+                        .rounded(px(8.))
+                        .border_1()
+                        .border_color(if t.error { theme::red() } else { theme::border_strong() })
+                        .bg(if t.error { theme::error_bg() } else { theme::panel() })
+                        .shadow_lg()
+                        .text_size(px(12.5))
+                        .cursor_pointer()
+                        .children(lines.into_iter().enumerate().map(|(i, l)| {
+                            div()
+                                .when(i == 0, |d| d.font_weight(gpui::FontWeight::MEDIUM))
+                                .when(i > 0, |d| d.font_family(theme::MONO_FONT).text_size(px(11.5)).text_color(theme::text_muted()))
+                                .child(l)
+                        }))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.toast = None;
+                            cx.notify();
+                        })),
+                )
+                .into_any_element(),
+        )
+    }
+
+    fn render_modal(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let modal = self.modal.as_ref()?;
+        let body: AnyElement = match modal {
+            Modal::Input { title, message, input, confirm, flags, .. } => {
+                let flags = flags.clone();
+                div()
+                    .w(px(460.))
+                    .flex()
+                    .flex_col()
+                    .gap(px(12.))
+                    .p(px(20.))
+                    .child(div().text_size(px(16.)).font_weight(gpui::FontWeight::SEMIBOLD).child(title.clone()))
+                    .when_some(message.clone(), |d, m| d.child(div().text_color(theme::text_muted()).child(m)))
+                    .child(input.clone())
+                    .children(flags.into_iter().enumerate().map(|(i, (label, on))| {
+                        div()
+                            .id(("flag", i))
+                            .flex()
+                            .items_center()
+                            .gap(px(8.))
+                            .cursor_pointer()
+                            .child(ui::checkbox(("flagbox", i), on))
+                            .child(label)
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                if let Some(Modal::Input { flags, .. }) = &mut this.modal {
+                                    if let Some(f) = flags.get_mut(i) {
+                                        f.1 = !f.1;
+                                    }
+                                }
+                                cx.notify();
+                            }))
+                    }))
+                    .child(
+                        div()
+                            .flex()
+                            .justify_end()
+                            .gap(px(8.))
+                            .mt(px(4.))
+                            .child(ui::button("modal-cancel", "Cancel", Btn::Default).on_click(cx.listener(|this, _, w, cx| this.close_overlays(w, cx))))
+                            .child(ui::button("modal-ok", confirm.clone(), Btn::Primary).on_click(cx.listener(|this, _, w, cx| this.confirm_modal(w, cx)))),
+                    )
+                    .into_any_element()
+            }
+            Modal::Confirm { title, message, confirm, danger, .. } => div()
+                .w(px(440.))
+                .flex()
+                .flex_col()
+                .gap(px(12.))
+                .p(px(20.))
+                .child(div().text_size(px(16.)).font_weight(gpui::FontWeight::SEMIBOLD).child(title.clone()))
+                .child(div().text_color(theme::text_muted()).child(message.clone()))
+                .child(
+                    div()
+                        .flex()
+                        .justify_end()
+                        .gap(px(8.))
+                        .mt(px(4.))
+                        .child(ui::button("modal-cancel", "Cancel", Btn::Default).on_click(cx.listener(|this, _, w, cx| this.close_overlays(w, cx))))
+                        .child(
+                            ui::button("modal-ok", confirm.clone(), if *danger { Btn::Danger } else { Btn::Primary })
+                                .when(*danger, |b| b.bg(theme::error_bg()))
+                                .on_click(cx.listener(|this, _, w, cx| this.confirm_modal(w, cx))),
+                        ),
+                )
+                .into_any_element(),
+            Modal::Diff { .. } => self.render_diff_modal(window, cx),
+        };
+        Some(
+            div()
+                .id("modal-overlay")
+                .absolute()
+                .inset_0()
+                .flex()
+                .items_center()
+                .justify_center()
+                .bg(theme::overlay())
+                .on_mouse_down(MouseButton::Left, cx.listener(|this, _, w, cx| this.close_overlays(w, cx)))
+                .child(
+                    div()
+                        .id("modal")
+                        .bg(theme::panel())
+                        .border_1()
+                        .border_color(theme::border_strong())
+                        .rounded(px(10.))
+                        .shadow_lg()
+                        .text_size(px(13.))
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .child(body),
+                )
+                .into_any_element(),
+        )
+    }
+
+    fn render_diff_modal(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let Some(Modal::Diff { title, files, selected, diff, unified, .. }) = &self.modal else {
+            return div().into_any_element();
+        };
+        let selected = *selected;
+        let unified = *unified;
+        let files = files.clone();
+        let file_path = files.get(selected).map(|f| f.path.clone()).unwrap_or_default();
+        let d = diff.clone().unwrap_or_default();
+        div()
+            .w(px(1180.))
+            .h(px(720.))
+            .flex()
+            .flex_col()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(10.))
+                    .h(px(46.))
+                    .px(px(16.))
+                    .border_b_1()
+                    .border_color(theme::border())
+                    .child(div().font_weight(gpui::FontWeight::SEMIBOLD).child(title.clone()))
+                    .child(div().flex_1())
+                    .child(self.render_diff_mode_switch(unified, true, cx))
+                    .child(ui::icon_button("close-diff", "icons/close.svg").on_click(cx.listener(|this, _, w, cx| this.close_overlays(w, cx)))),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_1()
+                    .min_h_0()
+                    .child(
+                        div()
+                            .id("diff-modal-files")
+                            .w(px(280.))
+                            .flex_none()
+                            .border_r_1()
+                            .border_color(theme::border())
+                            .overflow_y_scroll()
+                            .p(px(6.))
+                            .children(files.iter().enumerate().map(|(i, f)| {
+                                let (name, dir) = ui::split_path(&f.path);
+                                div()
+                                    .id(("dmf", i))
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(8.))
+                                    .px(px(8.))
+                                    .h(px(26.))
+                                    .rounded(px(4.))
+                                    .cursor_pointer()
+                                    .when(i == selected, |d| d.bg(theme::selected()))
+                                    .when(i != selected, |d| d.hover(|s| s.bg(theme::hover())))
+                                    .child(div().w(px(10.)).font_family(theme::MONO_FONT).text_size(px(12.)).text_color(ui::status_color(f.status)).child(f.status.letter()))
+                                    .child(div().text_color(ui::status_color(f.status)).whitespace_nowrap().child(name))
+                                    .child(div().text_color(theme::text_faint()).text_size(px(12.)).whitespace_nowrap().overflow_hidden().child(dir))
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        if let Some(Modal::Diff { selected, .. }) = &mut this.modal {
+                                            *selected = i;
+                                        }
+                                        this.load_modal_diff(cx);
+                                    }))
+                            })),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .flex_1()
+                            .min_w_0()
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(8.))
+                                    .h(px(34.))
+                                    .px(px(12.))
+                                    .border_b_1()
+                                    .border_color(theme::border())
+                                    .font_family(theme::MONO_FONT)
+                                    .text_size(px(12.5))
+                                    .child(file_path)
+                                    .child(div().text_color(theme::green()).child(format!("+{}", d.added)))
+                                    .child(div().text_color(theme::red()).child(format!("−{}", d.removed))),
+                            )
+                            .child(crate::views::diff_view::render_diff(&d, unified, "Before", "After", "diff-modal-body")),
+                    ),
+            )
+            .into_any_element()
+    }
+
+    pub fn render_diff_mode_switch(&self, unified: bool, modal: bool, cx: &mut Context<Self>) -> impl IntoElement {
+        let seg = |id: &'static str, label: &'static str, active: bool| {
+            div()
+                .id(id)
+                .px(px(10.))
+                .h(px(26.))
+                .flex()
+                .items_center()
+                .rounded(px(5.))
+                .cursor_pointer()
+                .text_color(if active { theme::white() } else { theme::text() })
+                .when(active, |d| d.bg(theme::active_tab()))
+                .child(label)
+        };
+        div()
+            .flex()
+            .p(px(1.))
+            .rounded(px(6.))
+            .border_1()
+            .border_color(theme::border_strong())
+            .child(seg("mode-split", "Side-by-side", !unified).on_click(cx.listener(move |this, _, _, cx| {
+                if modal {
+                    if let Some(Modal::Diff { unified, .. }) = &mut this.modal {
+                        *unified = false;
+                    }
+                } else {
+                    this.diff_unified = false;
+                }
+                cx.notify();
+            })))
+            .child(seg("mode-unified", "Unified", unified).on_click(cx.listener(move |this, _, _, cx| {
+                if modal {
+                    if let Some(Modal::Diff { unified, .. }) = &mut this.modal {
+                        *unified = true;
+                    }
+                } else {
+                    this.diff_unified = true;
+                }
+                cx.notify();
+            })))
+    }
+
+    fn render_empty(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        div()
+            .flex()
+            .flex_1()
+            .items_center()
+            .justify_center()
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .gap(px(14.))
+                    .child(ui::icon("icons/folder.svg", 40., theme::text_faint()))
+                    .child(div().text_size(px(18.)).font_weight(gpui::FontWeight::SEMIBOLD).child("No repository open"))
+                    .child(div().text_color(theme::text_muted()).child("Open a folder that contains a Git repository."))
+                    .child(ui::button("open-repo", "Open Repository…", Btn::Primary).on_click(cx.listener(|this, _, w, cx| this.dispatch(Act::OpenRepoPicker, w, cx))))
+                    .children(self.settings.recent.iter().take(6).enumerate().map(|(i, p)| {
+                        let p2 = p.clone();
+                        ui::link(("recent", i), p.display().to_string()).on_click(cx.listener(move |this, _, w, cx| this.open_repo(p2.clone(), w, cx, true)))
+                    })),
+            )
+            .into_any_element()
+    }
+}
+
+pub fn render_menu_panel(
+    id: &'static str,
+    items: Vec<MenuItem>,
+    min_w: f32,
+    cx: &mut Context<Workspace>,
+) -> impl IntoElement {
+    div()
+        .id(id)
+        .min_w(px(min_w))
+        .max_w(px(460.))
+        .py(px(6.))
+        .bg(theme::panel())
+        .border_1()
+        .border_color(theme::border_strong())
+        .rounded(px(8.))
+        .shadow_lg()
+        .text_size(px(13.))
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .children(items.into_iter().enumerate().map(|(i, item)| {
+            if item.separator {
+                return div().h(px(1.)).my(px(5.)).mx(px(10.)).bg(theme::border()).into_any_element();
+            }
+            let Some(act) = item.act.clone() else {
+                return div()
+                    .px(px(14.))
+                    .pt(px(6.))
+                    .pb(px(4.))
+                    .text_size(px(11.))
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_color(theme::text_muted())
+                    .child(item.label)
+                    .into_any_element();
+            };
+            div()
+                .id(("menu-item", i))
+                .flex()
+                .items_center()
+                .gap(px(10.))
+                .mx(px(6.))
+                .px(px(10.))
+                .h(px(28.))
+                .rounded(px(5.))
+                .cursor_pointer()
+                .hover(|s| s.bg(theme::selected()))
+                .text_color(if item.danger { theme::red() } else { theme::text() })
+                .child(
+                    div()
+                        .w(px(10.))
+                        .when(item.checked, |d| d.child(ui::icon("icons/check.svg", 11., theme::text()))),
+                )
+                .child(div().whitespace_nowrap().child(item.label.clone()))
+                .child(div().flex_1())
+                .when_some(item.hint.clone(), |d, h| {
+                    d.child(
+                        div()
+                            .text_size(px(11.5))
+                            .text_color(if h == "→" { theme::blue() } else { theme::text_faint() })
+                            .whitespace_nowrap()
+                            .overflow_hidden()
+                            .max_w(px(220.))
+                            .child(h),
+                    )
+                })
+                .on_click(cx.listener(move |this, _, window, cx| this.dispatch(act.clone(), window, cx)))
+                .into_any_element()
+        }))
+}
+
+impl Render for Workspace {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let content: AnyElement = if self.repo.is_none() {
+            self.render_empty(cx)
+        } else {
+            match self.tab {
+                Tab::Log => self.render_log(window, cx),
+                Tab::Commit => self.render_commit(window, cx),
+                Tab::Stash => self.render_stash(window, cx),
+                Tab::Rebase => self.render_rebase(window, cx),
+                Tab::Merge => self.render_merge(window, cx),
+                Tab::Conflicts => self.render_conflicts(window, cx),
+                Tab::Branches => self.render_branches_page(window, cx),
+            }
+        };
+        let overlay_open = self.menu.is_some() || self.branch_popup;
+        let branch_popup = if self.branch_popup { Some(self.render_branch_popup(window, cx)) } else { None };
+        let menu = self.render_menu(cx);
+        let modal = self.render_modal(window, cx);
+        let toast = self.render_toast(cx);
+        let top = self.render_top_bar(window, cx);
+        let status = self.render_status_bar(cx);
+
+        div()
+            .id("workspace")
+            .key_context("Workspace")
+            .track_focus(&self.focus)
+            .relative()
+            .flex()
+            .flex_col()
+            .size_full()
+            .bg(theme::bg())
+            .text_color(theme::text())
+            .font_family(theme::UI_FONT)
+            .text_size(px(13.))
+            .on_action(cx.listener(|this, _: &Refresh, _, cx| this.reload(cx)))
+            .on_action(cx.listener(|this, _: &Fetch, _, cx| this.do_fetch(cx)))
+            .on_action(cx.listener(|this, _: &CloseOverlay, w, cx| this.close_overlays(w, cx)))
+            .on_action(cx.listener(|this, _: &OpenRepository, w, cx| this.dispatch(Act::OpenRepoPicker, w, cx)))
+            .on_action(cx.listener(|this, _: &TabLog, w, cx| this.switch_tab(Tab::Log, w, cx)))
+            .on_action(cx.listener(|this, _: &TabCommit, w, cx| this.switch_tab(Tab::Commit, w, cx)))
+            .on_action(cx.listener(|this, _: &TabStash, w, cx| this.switch_tab(Tab::Stash, w, cx)))
+            .on_action(cx.listener(|this, _: &TabRebase, w, cx| this.switch_tab(Tab::Rebase, w, cx)))
+            .on_action(cx.listener(|this, _: &TabMerge, w, cx| this.switch_tab(Tab::Merge, w, cx)))
+            .on_action(cx.listener(|this, _: &TabConflicts, w, cx| this.switch_tab(Tab::Conflicts, w, cx)))
+            .on_action(cx.listener(|this, _: &TabBranches, w, cx| this.switch_tab(Tab::Branches, w, cx)))
+            .on_action(cx.listener(|_, _: &Quit, _, cx| cx.quit()))
+            .child(top)
+            .child(div().flex().flex_1().min_h_0().child(content))
+            .child(status)
+            .when(overlay_open, |d| {
+                d.child(
+                    div()
+                        .id("overlay-catcher")
+                        .absolute()
+                        .inset_0()
+                        .on_mouse_down(MouseButton::Left, cx.listener(|this, _, w, cx| this.close_overlays(w, cx)))
+                        .on_mouse_down(MouseButton::Right, cx.listener(|this, _, w, cx| this.close_overlays(w, cx))),
+                )
+            })
+            .children(branch_popup)
+            .children(menu)
+            .children(modal)
+            .children(toast)
+    }
+}
