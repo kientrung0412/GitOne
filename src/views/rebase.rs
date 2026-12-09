@@ -117,7 +117,7 @@ impl Workspace {
             self.show_toast("You have local changes. Commit, stash or shelve them before rebasing.", true, cx);
             return;
         }
-        let msg_dir = repo.git_dir.join("gitlane").join("msg");
+        let msg_dir = repo.git_dir.join("gitone").join("msg");
         let _ = std::fs::remove_dir_all(&msg_dir);
         let _ = std::fs::create_dir_all(&msg_dir);
         let mut todo = String::new();

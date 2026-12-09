@@ -238,7 +238,7 @@ impl Workspace {
         // ---- appearance
         let font = theme::ui_font();
         page = page.child(
-            section("Appearance", "Applies to GitLane on this computer.").child(row(
+            section("Appearance", "Applies to GitOne on this computer.").child(row(
                 "Interface font",
                 "Font used for menus, lists and labels. Code and diffs always use JetBrains Mono.",
                 dropdown("font-dd", font.to_string(), false, cx, move |this, pos, cx| {

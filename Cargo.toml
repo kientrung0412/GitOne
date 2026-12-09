@@ -1,8 +1,8 @@
 [package]
-name = "gitlane"
-version = "0.1.0"
+name = "gitone"
+version = "0.0.1"
 edition = "2021"
-description = "GitLane - a desktop Git client built with GPUI"
+description = "GitOne - a desktop Git client built with GPUI"
 license = "MIT"
 
 [dependencies]

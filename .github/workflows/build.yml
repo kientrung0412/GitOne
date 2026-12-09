@@ -2,6 +2,8 @@ name: build
 
 on:
   push:
+    branches: ["**"]
+    tags: ["v*"]
   pull_request:
   workflow_dispatch:
 
@@ -12,11 +14,11 @@ jobs:
       matrix:
         include:
           - os: ubuntu-24.04
-            artifact: gitlane-linux-x86_64
-            bin: target/release/gitlane
+            artifact: gitone-linux-x86_64
+            bin: target/release/gitone
           - os: windows-latest
-            artifact: gitlane-windows-x86_64
-            bin: target/release/gitlane.exe
+            artifact: gitone-windows-x86_64
+            bin: target/release/gitone.exe
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -34,3 +36,32 @@ jobs:
         with:
           name: ${{ matrix.artifact }}
           path: ${{ matrix.bin }}
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+      - name: Package
+        run: |
+          cd dist
+          chmod +x gitone-linux-x86_64/gitone
+          tar -czf "gitone-${GITHUB_REF_NAME}-linux-x86_64.tar.gz" -C gitone-linux-x86_64 gitone -C "$GITHUB_WORKSPACE" README.md
+          (cd gitone-windows-x86_64 && zip -q "../gitone-${GITHUB_REF_NAME}-windows-x86_64.zip" gitone.exe)
+          zip -qj "gitone-${GITHUB_REF_NAME}-windows-x86_64.zip" "$GITHUB_WORKSPACE/README.md"
+          sha256sum *.tar.gz *.zip > SHA256SUMS.txt
+          ls -l
+      - name: Create release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" \
+            --title "GitOne $GITHUB_REF_NAME" \
+            --notes-file .github/release-notes.md \
+            dist/*.tar.gz dist/*.zip dist/SHA256SUMS.txt

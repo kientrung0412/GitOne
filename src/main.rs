@@ -30,18 +30,18 @@ fn main() {
         let code = match std::fs::copy(src, dest) {
             Ok(_) => 0,
             Err(e) => {
-                eprintln!("gitlane: could not write rebase todo: {e}");
+                eprintln!("gitone: could not write rebase todo: {e}");
                 1
             }
         };
         std::process::exit(code);
     }
     if args.iter().any(|a| a == "--help" || a == "-h") {
-        println!("GitLane - a Git client\n\nUsage: gitlane [REPOSITORY_PATH]");
+        println!("GitOne - a Git client\n\nUsage: gitone [REPOSITORY_PATH]");
         return;
     }
     if args.iter().any(|a| a == "--version" || a == "-V") {
-        println!("gitlane {}", env!("CARGO_PKG_VERSION"));
+        println!("gitone {}", env!("CARGO_PKG_VERSION"));
         return;
     }
     let repo_path: Option<PathBuf> = args.get(1).filter(|a| !a.starts_with('-')).map(PathBuf::from);
@@ -60,18 +60,18 @@ fn main() {
                 WindowOptions {
                     window_bounds: Some(WindowBounds::Windowed(bounds)),
                     titlebar: Some(TitlebarOptions {
-                        title: Some("GitLane".into()),
+                        title: Some("GitOne".into()),
                         ..Default::default()
                     }),
                     window_min_size: Some(size(px(1000.), px(620.))),
-                    app_id: Some("gitlane".into()),
+                    app_id: Some("gitone".into()),
                     focus: true,
                     show: true,
                     ..Default::default()
                 },
                 |window, cx| cx.new(|cx| app::Workspace::new(repo_path.clone(), window, cx)),
             )
-            .expect("failed to open the GitLane window");
+            .expect("failed to open the GitOne window");
 
         window
             .update(cx, |view, window, cx| {
@@ -99,6 +99,6 @@ fn load_fonts(cx: &mut App) {
         Cow::Borrowed(include_bytes!("../assets/fonts/JetBrainsMono-Bold.ttf").as_slice()),
     ];
     if let Err(e) = cx.text_system().add_fonts(fonts) {
-        eprintln!("gitlane: could not load bundled fonts: {e}");
+        eprintln!("gitone: could not load bundled fonts: {e}");
     }
 }

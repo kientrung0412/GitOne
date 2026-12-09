@@ -32,7 +32,7 @@ impl Workspace {
             (Some(o), Some(t)) => {
                 // Recompute a clean diff3 merge from the index stages so manual
                 // edits to the working file don't confuse the parser.
-                let dir = repo.git_dir.join("gitlane").join("tmp");
+                let dir = repo.git_dir.join("gitone").join("tmp");
                 let _ = std::fs::create_dir_all(&dir);
                 let (po, pb, pt) = (dir.join("ours"), dir.join("base"), dir.join("theirs"));
                 let ok = std::fs::write(&po, o).is_ok()

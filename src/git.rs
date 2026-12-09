@@ -629,7 +629,7 @@ impl Repo {
             add.extend(paths.iter().cloned());
             self.run(&add)?;
         }
-        let msg_file = self.git_dir.join("GITLANE_COMMIT_MSG");
+        let msg_file = self.git_dir.join("GITONE_COMMIT_MSG");
         std::fs::write(&msg_file, message)?;
         let mut args: Vec<String> = vec!["commit".into(), "-F".into(), msg_file.to_string_lossy().into()];
         if amend {
@@ -797,7 +797,7 @@ impl Repo {
     /// The todo is handed over through GIT_SEQUENCE_EDITOR, which runs this very
     /// executable in `--sequence-editor` mode to copy the prepared file over git's.
     pub fn rebase_interactive(&self, onto: &str, upstream: &str, todo: &str) -> Result<String> {
-        let todo_file = self.git_dir.join("GITLANE_REBASE_TODO");
+        let todo_file = self.git_dir.join("GITONE_REBASE_TODO");
         std::fs::write(&todo_file, todo)?;
         let exe = std::env::current_exe()?;
         let editor = format!(
@@ -825,7 +825,7 @@ impl Repo {
     /// Change the message of any commit reachable from HEAD.
     pub fn reword(&self, hash: &str, message: &str) -> Result<String> {
         let head = self.head_hash().unwrap_or_default();
-        let msg_file = self.git_dir.join(format!("GITLANE_REWORD_{}", &hash[..hash.len().min(12)]));
+        let msg_file = self.git_dir.join(format!("GITONE_REWORD_{}", &hash[..hash.len().min(12)]));
         std::fs::write(&msg_file, message)?;
         let result = if head == hash {
             self.run(["commit", "--amend", "--allow-empty", "--only", "-F", &msg_file.to_string_lossy()])
@@ -935,7 +935,7 @@ pub struct ShelfEntry {
 
 impl Repo {
     fn shelf_root(&self) -> PathBuf {
-        self.git_dir.join("gitlane").join("shelf")
+        self.git_dir.join("gitone").join("shelf")
     }
 
     pub fn shelves(&self) -> Vec<ShelfEntry> {
@@ -1203,5 +1203,5 @@ pub fn synthetic_added_diff(path: &str, content: &str) -> String {
 pub fn config_dir() -> PathBuf {
     dirs::config_dir()
         .unwrap_or_else(std::env::temp_dir)
-        .join("gitlane")
+        .join("gitone")
 }

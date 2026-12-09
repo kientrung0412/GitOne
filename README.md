@@ -1,4 +1,4 @@
-# GitLane
+# GitOne
 
 Ứng dụng quản lý Git cho desktop, viết bằng Rust với [GPUI](https://gpui.rs) (framework giao diện tăng tốc GPU của Zed). Chạy trên **Windows** và **Linux** (X11 và Wayland).
 
@@ -10,7 +10,7 @@
 |---|---|
 | **Log** | Đồ thị nhánh (graph), lọc theo nhánh / tác giả / thời gian / đường dẫn, tìm theo nội dung hoặc hash. Click chuột phải vào commit để Cherry-Pick, Revert, Edit Message, Interactive Rebase từ đây, Checkout, tạo nhánh/tag, Reset (soft/mixed/hard). |
 | **Commit** | Danh sách file thay đổi có checkbox, diff side-by-side hoặc unified so với HEAD, bỏ qua khoảng trắng, Amend, Commit và Commit + Push, Rollback file. |
-| **Stash & Shelf** | Stash: apply / pop / drop / unstash as branch, reinstate index. Shelf: lưu thay đổi thành “commit tạm” (patch trong `.git/gitlane/shelf`) độc lập với nhánh. |
+| **Stash & Shelf** | Stash: apply / pop / drop / unstash as branch, reinstate index. Shelf: lưu thay đổi thành “commit tạm” (patch trong `.git/gitone/shelf`) độc lập với nhánh. |
 | **Rebase** | Interactive rebase trực quan: pick / reword / edit / squash / fixup / drop, di chuyển commit, xem trước kết quả, sửa message ngay trong dòng. |
 | **Merge** | Chọn nhánh, tùy chọn `--no-ff`, `--ff-only`, `--squash`, `--no-commit`, `--no-verify`, xem trước các commit sẽ vào và cảnh báo file có thể xung đột. |
 | **Conflicts** | Giải quyết xung đột 3 cột (Yours / Result / Theirs), nút `»` `«`, Accept both, Accept Yours/Theirs cho cả file, tự áp dụng các khối không xung đột, Continue / Abort merge, rebase, cherry-pick. |
@@ -28,12 +28,20 @@ Pull / Push / Fetch chạy nền, không khóa giao diện. Ô nhập văn bản
 <img src="docs/screenshots/settings.png" width="49%">
 </p>
 
-## Yêu cầu
+## Tải về
+
+Bản build sẵn cho Linux và Windows có ở trang [Releases](https://github.com/kientrung0412/GitOne/releases). Giải nén rồi chạy `gitone` / `gitone.exe` (cần có `git` trong `PATH`).
+
+Phát hành bản mới: đổi `version` trong `Cargo.toml`, rồi đẩy tag `vX.Y.Z`; workflow sẽ build và tạo GitHub Release.
+
+## Build từ mã nguồn
+
+### Yêu cầu
 
 - Rust 1.85 trở lên (`rustup`)
-- `git` có trong `PATH` (GitLane gọi git CLI nên dùng đúng cấu hình, hook và credential helper của bạn)
+- `git` có trong `PATH` (GitOne gọi git CLI nên dùng đúng cấu hình, hook và credential helper của bạn)
 
-### Linux
+#### Linux
 
 Cần driver hỗ trợ Vulkan và các thư viện phát triển:
 
@@ -43,7 +51,7 @@ sudo apt install libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libx11-xcb
 
 Fedora: `sudo dnf install libxkbcommon-devel libxkbcommon-x11-devel wayland-devel libxcb-devel vulkan-loader-devel fontconfig-devel freetype-devel`
 
-### Windows
+#### Windows
 
 - Visual Studio Build Tools với “Desktop development with C++” (MSVC + Windows SDK).
 - Bản release biên dịch shader bằng `fxc.exe` của Windows SDK; nếu không tự tìm thấy, đặt biến `GPUI_FXC_PATH` trỏ tới `fxc.exe`.
@@ -61,7 +69,7 @@ Mở thẳng một repository:
 cargo run --release -- /đường/dẫn/tới/repo
 ```
 
-File chạy nằm ở `target/release/gitlane` (Linux) hoặc `target\release\gitlane.exe` (Windows). Workflow `.github/workflows/build.yml` build sẵn cho cả hai hệ điều hành trên GitHub Actions.
+File chạy nằm ở `target/release/gitone` (Linux) hoặc `target\release\gitone.exe` (Windows). Workflow `.github/workflows/build.yml` build sẵn cho cả hai hệ điều hành trên GitHub Actions.
 
 > `Cargo.lock` được ghim theo bản lock của GPUI 0.2.2; hãy build với `--locked` để tránh lỗi phụ thuộc (ví dụ `libc` mới hơn làm hỏng crate `xattr`).
 
@@ -93,7 +101,7 @@ src/
   views/          các màn hình: log, commit, stash, rebase, merge, conflicts, branches, settings, diff_view
 ```
 
-Interactive rebase hoạt động bằng cách đặt `GIT_SEQUENCE_EDITOR` trỏ lại chính file chạy GitLane ở chế độ `--sequence-editor`, chép todo đã soạn vào file của git. Cách này chạy được cả trên Windows (qua `sh` đi kèm Git for Windows) lẫn Linux.
+Interactive rebase hoạt động bằng cách đặt `GIT_SEQUENCE_EDITOR` trỏ lại chính file chạy GitOne ở chế độ `--sequence-editor`, chép todo đã soạn vào file của git. Cách này chạy được cả trên Windows (qua `sh` đi kèm Git for Windows) lẫn Linux.
 
 ## Giấy phép
 

@@ -1,4 +1,4 @@
-//! Colors and fonts taken from the GitLane design (dark theme).
+//! Colors and fonts taken from the GitOne design (dark theme).
 
 use gpui::{rgb, rgba, Hsla};
 

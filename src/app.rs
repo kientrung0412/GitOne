@@ -23,7 +23,7 @@ use crate::theme;
 use crate::ui::{self, Btn};
 
 actions!(
-    gitlane,
+    gitone,
     [
         Refresh,
         Fetch,
@@ -645,7 +645,7 @@ impl Workspace {
                 self.settings.recent.insert(0, root);
                 self.settings.recent.truncate(12);
                 self.settings.save();
-                window.set_window_title(&format!("{} — GitLane", repo.name()));
+                window.set_window_title(&format!("{} — GitOne", repo.name()));
                 self.repo = Some(repo);
                 self.snap = Snapshot::default();
                 self.log_filter = LogFilter::default();
@@ -1766,7 +1766,7 @@ impl Workspace {
                             .justify_center()
                             .child(ui::icon("icons/logo.svg", 14., theme::white())),
                     )
-                    .child(div().font_weight(gpui::FontWeight::BOLD).child("GitLane")),
+                    .child(div().font_weight(gpui::FontWeight::BOLD).child("GitOne")),
             )
             .child(
                 div()

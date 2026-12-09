@@ -1908,8 +1908,8 @@ dependencies = [
 ]
 
 [[package]]
-name = "gitlane"
-version = "0.1.0"
+name = "gitone"
+version = "0.0.1"
 dependencies = [
  "anyhow",
  "chrono",
