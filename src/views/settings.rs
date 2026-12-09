@@ -39,6 +39,8 @@ pub struct GitConfigState {
     pub inherited: Vec<(String, String)>,
     pub remotes: Vec<(String, String)>,
     pub identity: Vec<Entity<TextInput>>,
+    pub commit_graph: bool,
+    pub objects: u64,
 }
 
 impl GitConfigState {
@@ -66,6 +68,7 @@ pub enum SettingsAct {
     RemoveRemote(String),
     AddRemote,
     Reload,
+    WriteCommitGraph,
 }
 
 impl Workspace {
@@ -80,7 +83,14 @@ impl Workspace {
                 .iter()
                 .map(|(_, label)| cx.new(|cx| TextInput::new(cx, *label, false).small()))
                 .collect();
-            self.git_cfg = Some(GitConfigState { local: vec![], inherited: vec![], remotes: vec![], identity });
+            self.git_cfg = Some(GitConfigState {
+                local: vec![],
+                inherited: vec![],
+                remotes: vec![],
+                identity,
+                commit_graph: false,
+                objects: 0,
+            });
         }
         self.refresh_git_config(cx);
         self.fill_identity(cx);
@@ -95,6 +105,8 @@ impl Workspace {
         inherited.extend(repo.config_list("global"));
         st.inherited = inherited;
         st.remotes = repo.remotes_with_urls();
+        st.commit_graph = repo.has_commit_graph();
+        st.objects = repo.object_count();
         cx.notify();
     }
 
@@ -115,6 +127,19 @@ impl Workspace {
 
     pub fn dispatch_settings(&mut self, act: SettingsAct, window: &mut Window, cx: &mut Context<Self>) {
         match act {
+            SettingsAct::WriteCommitGraph => {
+                self.run_git_then(
+                    "Write commit-graph",
+                    cx,
+                    |r| r.run(["commit-graph", "write", "--reachable", "--changed-paths"]),
+                    |this, res, cx| {
+                        if res.is_ok() {
+                            this.refresh_git_config(cx);
+                            this.reload_log(cx);
+                        }
+                    },
+                );
+            }
             SettingsAct::Reload => {
                 self.refresh_git_config(cx);
                 self.fill_identity(cx);
@@ -354,6 +379,24 @@ impl Workspace {
         );
         page = page.child(remotes);
 
+        // ---- performance
+        let cg = st.commit_graph;
+        let mut perf = section(
+            "Performance",
+            "Large repositories (AOSP, the kernel): history is streamed page by page as you scroll.",
+        );
+        perf = perf.child(row(
+            format!("Objects: {}", fmt_count(st.objects)),
+            if cg {
+                "Commit-graph present: branch containment, path history and ahead/behind are fast."
+            } else {
+                "No commit-graph. Writing one speeds up “In branches”, path filters and ahead/behind on big histories."
+            },
+            ui::button("write-cg", if cg { "Rewrite commit-graph" } else { "Write commit-graph" }, if cg { Btn::Default } else { Btn::Primary })
+                .on_click(cx.listener(|this, _, w, cx| this.dispatch_settings(SettingsAct::WriteCommitGraph, w, cx))),
+        ));
+        page = page.child(perf);
+
         // ---- raw local config
         let mut raw = section("All local entries", "Everything in .git/config (git config --local --list).");
         let mut table = div().flex().flex_col().rounded(px(6.)).border_1().border_color(theme::border()).overflow_hidden();
@@ -489,4 +532,16 @@ fn dropdown(
                 }
             }),
         )
+}
+
+fn fmt_count(n: u64) -> String {
+    let s = n.to_string();
+    let mut out = String::new();
+    for (i, ch) in s.chars().enumerate() {
+        if i > 0 && (s.len() - i) % 3 == 0 {
+            out.push(',');
+        }
+        out.push(ch);
+    }
+    out
 }

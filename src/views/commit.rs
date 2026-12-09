@@ -3,27 +3,21 @@
 use gpui::{div, prelude::*, px, AnyElement, Context, MouseButton, MouseDownEvent, Window};
 
 use crate::app::{Act, MenuItem, Workspace};
-use crate::diff;
+use crate::app::Split;
+use crate::views::diff_pane::DiffSource;
 use crate::git::{ChangedFile, FileStatus};
 use crate::theme;
 use crate::ui::{self, Btn};
-use crate::views::diff_view;
 
 impl Workspace {
+    /// Point the diff pane at the selected changed file (it loads in the background).
     pub fn load_commit_diff(&mut self, cx: &mut Context<Self>) {
-        let Some(repo) = &self.repo else { return };
-        let Some(path) = &self.commit_file else {
-            self.commit_diff = None;
-            return;
-        };
-        let Some(file) = self.snap.status.iter().find(|f| &f.path == path) else {
-            self.commit_diff = None;
-            return;
-        };
-        self.commit_diff = Some(match repo.working_diff(file, self.ignore_ws) {
-            Ok(t) => diff::parse(&t),
-            Err(_) => diff::FileDiff::default(),
-        });
+        let file = self
+            .commit_file
+            .as_ref()
+            .and_then(|p| self.snap.status.iter().find(|f| &f.path == p))
+            .cloned();
+        self.commit_pane.update(cx, |pane, cx| pane.set_source(file.map(DiffSource::Working), cx));
         cx.notify();
     }
 
@@ -201,10 +195,8 @@ impl Workspace {
             .flex_none()
             .gap(px(8.))
             .p(px(12.))
-            .border_t_1()
-            .border_color(theme::border())
             .child(ui::section_label("COMMIT MESSAGE"))
-            .child(div().h(px(118.)).flex().child(self.commit_msg.clone()))
+            .child(div().h(px(self.settings.layout.commit_msg_h)).flex().child(self.commit_msg.clone()))
             .when_some(merge_note, |d, n| d.child(div().text_size(px(12.)).text_color(theme::orange()).child(n)))
             .child(
                 div()
@@ -237,75 +229,20 @@ impl Workspace {
         let left = div()
             .flex()
             .flex_col()
-            .w(px(320.))
+            .w(px(self.settings.layout.commit_list_w))
             .flex_none()
-            .border_r_1()
-            .border_color(theme::border())
             .child(left_header)
             .child(list)
+            .child(self.splitter("split-commit-msg", Split::CommitMsg, cx))
             .child(form);
 
-        // right: diff
-        let d = self.commit_diff.clone().unwrap_or_default();
-        let path = self.commit_file.clone().unwrap_or_default();
-        let ignore_ws = self.ignore_ws;
-        let right_header = div()
+        div()
             .flex()
-            .items_center()
-            .gap(px(8.))
-            .h(px(44.))
-            .px(px(12.))
-            .border_b_1()
-            .border_color(theme::border())
-            .font_family(theme::MONO_FONT)
-            .text_size(px(12.5))
-            .child(path.clone())
-            .when(!path.is_empty(), |h| {
-                h.child(div().text_color(theme::green()).child(format!("+{}", d.added)))
-                    .child(div().text_color(theme::red()).child(format!("−{}", d.removed)))
-            })
-            .child(div().flex_1())
-            .child(div().font_family(theme::ui_font()).text_size(px(13.)).child(self.render_diff_mode_switch(self.diff_unified, false, cx)))
-            .child(
-                div()
-                    .id("ignore-ws")
-                    .flex()
-                    .items_center()
-                    .gap(px(6.))
-                    .h(px(30.))
-                    .px(px(10.))
-                    .rounded(px(6.))
-                    .border_1()
-                    .border_color(if ignore_ws { theme::accent() } else { theme::border_strong() })
-                    .font_family(theme::ui_font())
-                    .text_size(px(13.))
-                    .cursor_pointer()
-                    .hover(|s| s.bg(theme::hover()))
-                    .when(ignore_ws, |d| d.child(ui::icon("icons/check.svg", 11., theme::text())))
-                    .child("Ignore whitespace")
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.ignore_ws = !this.ignore_ws;
-                        this.load_commit_diff(cx);
-                    })),
-            );
-        let untracked_sel = self
-            .snap
-            .status
-            .iter()
-            .any(|f| Some(&f.path) == self.commit_file.as_ref() && f.status == FileStatus::Untracked);
-        let body = if path.is_empty() {
-            div().flex().flex_1().items_center().justify_center().text_color(theme::text_muted()).child("Select a file to see its changes").into_any_element()
-        } else {
-            diff_view::render_diff(
-                &d,
-                self.diff_unified,
-                if untracked_sel { "(not in HEAD)" } else { "HEAD · committed" },
-                "Working tree",
-                "commit-diff",
-            )
-        };
-        let right = div().flex().flex_col().flex_1().min_w_0().child(right_header).child(body);
-
-        div().flex().flex_1().min_w_0().child(left).child(right).into_any_element()
+            .flex_1()
+            .min_w_0()
+            .child(left)
+            .child(self.splitter("split-commit-list", Split::CommitList, cx))
+            .child(div().flex().flex_1().min_w_0().child(self.commit_pane.clone()))
+            .into_any_element()
     }
 }

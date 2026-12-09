@@ -32,6 +32,20 @@ impl Side {
 pub struct SplitRow {
     pub left: Side,
     pub right: Side,
+    /// (change block, index inside the block) for rows of a change.
+    pub change: Option<(usize, usize)>,
+}
+
+/// One run of removed/added lines: what rollback restores.
+#[derive(Clone, Debug, Default)]
+pub struct Block {
+    /// First removed line in the old file (1-based); where the block sits if nothing was removed.
+    #[allow(dead_code)]
+    pub old_start: usize,
+    pub old: Vec<String>,
+    /// First added line in the new file (1-based); insertion point if nothing was added.
+    pub new_start: usize,
+    pub new_len: usize,
 }
 
 #[derive(Clone, Debug)]
@@ -40,6 +54,7 @@ pub struct UnifiedRow {
     pub new_no: Option<usize>,
     pub text: String,
     pub kind: LineKind,
+    pub change: Option<(usize, usize)>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -50,6 +65,7 @@ pub struct FileDiff {
     pub removed: usize,
     pub binary: bool,
     pub crlf: bool,
+    pub blocks: Vec<Block>,
 }
 
 /// Parse the diff of a single file.
@@ -66,10 +82,19 @@ pub fn parse(diff: &str) -> FileDiff {
         out: &mut FileDiff,
         removed: &mut Vec<(usize, String)>,
         added: &mut Vec<(usize, String)>,
+        old_no: usize,
+        new_no: usize,
     ) {
         if removed.is_empty() && added.is_empty() {
             return;
         }
+        let bi = out.blocks.len();
+        out.blocks.push(Block {
+            old_start: old_no - removed.len(),
+            old: removed.iter().map(|(_, t)| t.clone()).collect(),
+            new_start: new_no - added.len(),
+            new_len: added.len(),
+        });
         let both = !removed.is_empty() && !added.is_empty();
         let n = removed.len().max(added.len());
         for i in 0..n {
@@ -86,22 +111,25 @@ pub fn parse(diff: &str) -> FileDiff {
             out.split.push(SplitRow {
                 left: left.unwrap_or_else(Side::filler),
                 right: right.unwrap_or_else(Side::filler),
+                change: Some((bi, i)),
             });
         }
-        for (no, t) in removed.drain(..) {
+        for (k, (no, t)) in removed.drain(..).enumerate() {
             out.unified.push(UnifiedRow {
                 old_no: Some(no),
                 new_no: None,
                 text: t,
                 kind: LineKind::Removed,
+                change: Some((bi, k)),
             });
         }
-        for (no, t) in added.drain(..) {
+        for (k, (no, t)) in added.drain(..).enumerate() {
             out.unified.push(UnifiedRow {
                 old_no: None,
                 new_no: Some(no),
                 text: t,
                 kind: LineKind::Added,
+                change: Some((bi, k)),
             });
         }
     }
@@ -112,7 +140,7 @@ pub fn parse(diff: &str) -> FileDiff {
         }
         let line = raw.strip_suffix('\r').unwrap_or(raw);
         if line.starts_with("@@") {
-            flush(&mut out, &mut removed, &mut added);
+            flush(&mut out, &mut removed, &mut added, old_no, new_no);
             in_hunk = true;
             // @@ -a,b +c,d @@
             let mut parts = line.split_whitespace().skip(1);
@@ -131,8 +159,9 @@ pub fn parse(diff: &str) -> FileDiff {
                 out.split.push(SplitRow {
                     left: Side { no: None, text: text.clone(), kind: LineKind::Hunk },
                     right: Side { no: None, text: text.clone(), kind: LineKind::Hunk },
+                    change: None,
                 });
-                out.unified.push(UnifiedRow { old_no: None, new_no: None, text, kind: LineKind::Hunk });
+                out.unified.push(UnifiedRow { old_no: None, new_no: None, text, kind: LineKind::Hunk, change: None });
             }
             first_hunk = false;
             continue;
@@ -144,7 +173,7 @@ pub fn parse(diff: &str) -> FileDiff {
             continue;
         }
         if line.starts_with("diff --git") {
-            flush(&mut out, &mut removed, &mut added);
+            flush(&mut out, &mut removed, &mut added, old_no, new_no);
             in_hunk = false;
             continue;
         }
@@ -159,16 +188,18 @@ pub fn parse(diff: &str) -> FileDiff {
         } else if line.starts_with('\\') {
             continue;
         } else if let Some(rest) = line.strip_prefix(' ') {
-            flush(&mut out, &mut removed, &mut added);
+            flush(&mut out, &mut removed, &mut added, old_no, new_no);
             out.split.push(SplitRow {
                 left: Side { no: Some(old_no), text: rest.to_string(), kind: LineKind::Context },
                 right: Side { no: Some(new_no), text: rest.to_string(), kind: LineKind::Context },
+                change: None,
             });
             out.unified.push(UnifiedRow {
                 old_no: Some(old_no),
                 new_no: Some(new_no),
                 text: rest.to_string(),
                 kind: LineKind::Context,
+                change: None,
             });
             old_no += 1;
             new_no += 1;
@@ -177,7 +208,7 @@ pub fn parse(diff: &str) -> FileDiff {
             continue;
         }
     }
-    flush(&mut out, &mut removed, &mut added);
+    flush(&mut out, &mut removed, &mut added, old_no, new_no);
     out
 }
 

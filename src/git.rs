@@ -10,6 +10,9 @@ use std::process::{Command, Stdio};
 
 const FS: char = '\u{1f}';
 const RS: char = '\u{1e}';
+/// Most changed files listed; a build output folder that is not ignored can otherwise
+/// produce hundreds of thousands of untracked entries.
+pub const STATUS_LIMIT: usize = 20_000;
 
 #[derive(Clone, Debug)]
 pub struct Repo {
@@ -65,6 +68,8 @@ pub struct Branches {
     pub remote: Vec<BranchInfo>,
     pub tags: Vec<String>,
     pub remotes: Vec<String>,
+    /// Hash of every ref name and target: changes whenever any branch or tag moves.
+    pub signature: u64,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -153,7 +158,62 @@ pub struct LogFilter {
     pub author: Option<String>,
     pub since: Option<String>,
     pub path: Option<String>,
-    pub limit: usize,
+}
+
+/// A running `git log` whose output is consumed on demand, so that the first rows of a
+/// history with millions of commits appear immediately and memory grows only as the
+/// user scrolls.
+pub struct LogStream {
+    child: std::process::Child,
+    reader: std::io::BufReader<std::process::ChildStdout>,
+    pub done: bool,
+}
+
+impl LogStream {
+    pub fn next_batch(&mut self, n: usize) -> Vec<CommitInfo> {
+        use std::io::BufRead;
+        let mut out = Vec::with_capacity(n.min(8192));
+        let mut buf = Vec::with_capacity(256);
+        while out.len() < n && !self.done {
+            buf.clear();
+            match self.reader.read_until(RS as u8, &mut buf) {
+                Ok(0) | Err(_) => {
+                    self.done = true;
+                    break;
+                }
+                Ok(_) => {}
+            }
+            let rec = String::from_utf8_lossy(&buf);
+            let rec = rec.trim_start_matches('\n').trim_end_matches(RS);
+            if let Some(c) = parse_log_record(rec) {
+                out.push(c);
+            }
+        }
+        out
+    }
+}
+
+impl Drop for LogStream {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+fn parse_log_record(rec: &str) -> Option<CommitInfo> {
+    let f: Vec<&str> = rec.split(FS).collect();
+    if f.len() < 7 {
+        return None;
+    }
+    Some(CommitInfo {
+        hash: f[0].to_string(),
+        parents: f[1].split_whitespace().map(String::from).collect(),
+        author: f[2].to_string(),
+        email: f[3].to_string(),
+        time: f[4].parse().unwrap_or(0),
+        subject: f[5].to_string(),
+        refs: parse_refs(f[6]),
+    })
 }
 
 pub struct GitOutput {
@@ -167,6 +227,8 @@ pub struct GitOutput {
 pub fn git_command() -> Command {
     let mut cmd = Command::new("git");
     cmd.env("GIT_TERMINAL_PROMPT", "0")
+        // Background reads (status, log) must not take index.lock and race with the user's git.
+        .env("GIT_OPTIONAL_LOCKS", "0")
         .env("LC_ALL", "C")
         .env("LANG", "C")
         .stdin(Stdio::null());
@@ -346,11 +408,23 @@ impl Repo {
         let mut out = Branches::default();
         let text = self.run([
             "for-each-ref",
-            "--format=%(HEAD)\u{1f}%(refname)\u{1f}%(refname:short)\u{1f}%(upstream:short)\u{1f}%(upstream:track,nobracket)\u{1f}%(committerdate:unix)",
+            "--format=%(HEAD)\u{1f}%(refname)\u{1f}%(refname:short)\u{1f}%(upstream:short)\u{1f}%(upstream:track,nobracket)\u{1f}%(creatordate:unix)\u{1f}%(objectname)",
             "refs/heads",
             "refs/remotes",
             "refs/tags",
         ])?;
+        {
+            use std::hash::{Hash, Hasher};
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            for line in text.lines() {
+                let f: Vec<&str> = line.split(FS).collect();
+                if f.len() >= 7 {
+                    (f[1], f[6]).hash(&mut h);
+                }
+            }
+            out.signature = h.finish();
+        }
+        let mut tags: Vec<(i64, String)> = Vec::new();
         for line in text.lines() {
             let f: Vec<&str> = line.split(FS).collect();
             if f.len() < 6 {
@@ -379,10 +453,12 @@ impl Repo {
                     ..Default::default()
                 });
             } else if full.starts_with("refs/tags/") {
-                out.tags.push(short);
+                tags.push((time, short));
             }
         }
-        out.tags.reverse();
+        // Newest first: AOSP-style projects carry thousands of release tags.
+        tags.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.cmp(&a.1)));
+        out.tags = tags.into_iter().map(|(_, n)| n).collect();
         if let Ok(r) = self.run(["remote"]) {
             out.remotes = r.lines().map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect();
         }
@@ -413,15 +489,36 @@ impl Repo {
 
     // ------------------------------------------------------------------ log
 
-    pub fn log(&self, filter: &LogFilter) -> Result<Vec<CommitInfo>> {
-        let limit = if filter.limit == 0 { 3000 } else { filter.limit };
-        let mut args: Vec<String> = vec![
-            "log".into(),
-            "--date-order".into(),
-            format!("-n{limit}"),
-            "--decorate=full".into(),
-            format!("--format=%H{FS}%P{FS}%an{FS}%ae{FS}%at{FS}%s{FS}%D{RS}"),
-        ];
+    /// Number of objects in the repository (from pack indexes; instant).
+    pub fn object_count(&self) -> u64 {
+        let text = self.run(["count-objects", "-v"]).unwrap_or_default();
+        text.lines()
+            .filter_map(|l| l.split_once(": "))
+            .filter(|(k, _)| *k == "count" || *k == "in-pack")
+            .filter_map(|(_, v)| v.trim().parse::<u64>().ok())
+            .sum()
+    }
+
+    pub fn has_commit_graph(&self) -> bool {
+        let info = self
+            .run(["rev-parse", "--git-path", "objects/info"])
+            .map(|s| {
+                let p = PathBuf::from(s.trim());
+                if p.is_absolute() { p } else { self.root.join(p) }
+            })
+            .unwrap_or_else(|_| self.git_dir.join("objects").join("info"));
+        info.join("commit-graph").exists() || info.join("commit-graphs").join("commit-graph-chain").exists()
+    }
+
+    /// Start streaming the log; commits are read in batches with `LogStream::next_batch`.
+    pub fn log_stream(&self, filter: &LogFilter, ordered: bool) -> Result<LogStream> {
+        let mut args: Vec<String> = vec!["log".into()];
+        if ordered {
+            // Children before parents; cheap only with a commit-graph.
+            args.push("--date-order".into());
+        }
+        args.push("--decorate=full".into());
+        args.push(format!("--format=%H{FS}%P{FS}%an{FS}%ae{FS}%at{FS}%s{FS}%D{RS}"));
         match &filter.revision {
             Some(r) => args.push(r.clone()),
             None => {
@@ -441,35 +538,15 @@ impl Repo {
         if let Some(p) = &filter.path {
             args.push(p.clone());
         }
-        let out = self.run_raw(&args)?;
-        if !out.ok {
-            // Empty repository: no HEAD yet.
-            if out.stderr.contains("does not have any commits") || out.stderr.contains("unknown revision") {
-                return Ok(Vec::new());
-            }
-            bail!(error_text(&out));
-        }
-        let mut commits = Vec::new();
-        for rec in out.stdout.split(RS) {
-            let rec = rec.trim_start_matches('\n');
-            if rec.is_empty() {
-                continue;
-            }
-            let f: Vec<&str> = rec.split(FS).collect();
-            if f.len() < 7 {
-                continue;
-            }
-            commits.push(CommitInfo {
-                hash: f[0].to_string(),
-                parents: f[1].split_whitespace().map(String::from).collect(),
-                author: f[2].to_string(),
-                email: f[3].to_string(),
-                time: f[4].parse().unwrap_or(0),
-                subject: f[5].to_string(),
-                refs: parse_refs(f[6]),
-            });
-        }
-        Ok(commits)
+        let mut child = self
+            .cmd()
+            .args(&args)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .context("failed to run git log")?;
+        let stdout = child.stdout.take().ok_or_else(|| anyhow!("no stdout"))?;
+        Ok(LogStream { child, reader: std::io::BufReader::with_capacity(1 << 16, stdout), done: false })
     }
 
     pub fn authors(&self) -> Vec<String> {
@@ -519,6 +596,9 @@ impl Repo {
         let mut out = Vec::new();
         let mut parts = text.split('\0');
         while let Some(entry) = parts.next() {
+            if out.len() >= STATUS_LIMIT {
+                break;
+            }
             if entry.len() < 4 {
                 continue;
             }

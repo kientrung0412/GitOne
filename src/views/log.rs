@@ -14,6 +14,17 @@ use crate::ui::{self, Btn};
 const ROW_H: f32 = 28.;
 const LANE_W: f32 = 16.;
 const GRAPH_PAD: f32 = 14.;
+/// Rows per sidebar group; the Branches tab has search for the rest.
+const SIDEBAR_MAX: usize = 200;
+
+fn more_hint(n: usize, what: &str) -> gpui::Div {
+    div()
+        .pl(px(24.))
+        .py(px(4.))
+        .text_size(px(12.))
+        .text_color(theme::text_faint())
+        .child(format!("+ {n} more {what} · search in Branches (Ctrl+7)"))
+}
 
 impl Workspace {
     pub fn apply_search(&mut self, cx: &mut Context<Self>) {
@@ -37,7 +48,9 @@ impl Workspace {
         cx.notify();
     }
 
-    pub fn load_log_detail(&mut self) {
+    /// Load the selected commit's message and files in the background, then the
+    /// branches containing it (a separate, possibly slow step on huge histories).
+    pub fn load_log_detail(&mut self, cx: &mut Context<Self>) {
         let Some(hash) = self.log_sel.clone() else {
             self.log_detail = None;
             return;
@@ -45,18 +58,52 @@ impl Workspace {
         if self.log_detail.as_ref().map(|d| d.hash == hash).unwrap_or(false) {
             return;
         }
-        let Some(repo) = &self.repo else { return };
-        self.log_detail = Some(CommitDetail {
-            hash: hash.clone(),
-            message: repo.commit_message(&hash).unwrap_or_default(),
-            files: repo.commit_files(&hash).unwrap_or_default(),
-            branches: repo.branches_containing(&hash),
-        });
+        let Some(repo) = self.repo.clone() else { return };
+        self.detail_generation += 1;
+        let generation = self.detail_generation;
+        cx.spawn(async move |this, cx| {
+            let (r, h) = (repo.clone(), hash.clone());
+            let detail = cx
+                .background_executor()
+                .spawn(async move {
+                    CommitDetail {
+                        hash: h.clone(),
+                        message: r.commit_message(&h).unwrap_or_default(),
+                        files: r.commit_files(&h).unwrap_or_default(),
+                        branches: None,
+                    }
+                })
+                .await;
+            let current = this
+                .update(cx, |this, cx| {
+                    if this.detail_generation != generation {
+                        return false;
+                    }
+                    this.log_detail = Some(detail);
+                    cx.notify();
+                    true
+                })
+                .unwrap_or(false);
+            if !current {
+                return;
+            }
+            let branches = cx.background_executor().spawn(async move { repo.branches_containing(&hash) }).await;
+            this.update(cx, |this, cx| {
+                if this.detail_generation == generation {
+                    if let Some(d) = &mut this.log_detail {
+                        d.branches = Some(branches);
+                    }
+                    cx.notify();
+                }
+            })
+            .ok();
+        })
+        .detach();
     }
 
     fn select_commit(&mut self, hash: String, cx: &mut Context<Self>) {
         self.log_sel = Some(hash);
-        self.load_log_detail();
+        self.load_log_detail(cx);
         cx.notify();
     }
 
@@ -81,7 +128,9 @@ impl Workspace {
             .flex_1()
             .min_w_0()
             .child(self.render_log_sidebar(window, cx))
+            .child(self.splitter("split-log-sidebar", crate::app::Split::LogSidebar, cx))
             .child(self.render_log_center(window, cx))
+            .child(self.splitter("split-log-detail", crate::app::Split::LogDetail, cx))
             .child(self.render_log_detail(window, cx))
             .into_any_element()
     }
@@ -198,7 +247,8 @@ impl Workspace {
                 continue;
             }
             let prefix = format!("{remote}/");
-            for (i, b) in self.snap.branches.remote.iter().enumerate().filter(|(_, b)| b.name.starts_with(&prefix)) {
+            let total = self.snap.branches.remote.iter().filter(|b| b.name.starts_with(&prefix)).count();
+            for (i, b) in self.snap.branches.remote.iter().enumerate().filter(|(_, b)| b.name.starts_with(&prefix)).take(SIDEBAR_MAX) {
                 let name = b.name.clone();
                 let selected = current_filter.as_deref() == Some(name.as_str());
                 let n1 = name.clone();
@@ -218,13 +268,16 @@ impl Workspace {
                         })),
                 );
             }
+            if total > SIDEBAR_MAX {
+                list = list.child(more_hint(total - SIDEBAR_MAX, "branches"));
+            }
         }
 
         // Tags
         if !self.snap.branches.tags.is_empty() {
             list = list.child(group(self, "tags", "Tags".into(), cx));
             if !self.collapsed.contains("tags") {
-                for (i, t) in self.snap.branches.tags.iter().enumerate().take(200) {
+                for (i, t) in self.snap.branches.tags.iter().enumerate().take(SIDEBAR_MAX) {
                     let name = t.clone();
                     let selected = current_filter.as_deref() == Some(name.as_str());
                     let n1 = name.clone();
@@ -238,16 +291,18 @@ impl Workspace {
                             })),
                     );
                 }
+                let n = self.snap.branches.tags.len();
+                if n > SIDEBAR_MAX {
+                    list = list.child(more_hint(n - SIDEBAR_MAX, "tags"));
+                }
             }
         }
 
         div()
             .flex()
             .flex_col()
-            .w(px(220.))
+            .w(px(self.settings.layout.log_sidebar_w))
             .flex_none()
-            .border_r_1()
-            .border_color(theme::border())
             .child(
                 div()
                     .id("log-sidebar")
@@ -419,6 +474,10 @@ impl Workspace {
                 "log-list",
                 n,
                 cx.processor(move |this, range: std::ops::Range<usize>, _window, cx| {
+                    // Fetch the next page of history before the user reaches the end.
+                    if this.log_more && range.end + 300 >= this.log_rows.len() {
+                        this.load_more_log(cx);
+                    }
                     range
                         .map(|ix| this.render_log_row(ix, graph_w, searching, cx))
                         .collect::<Vec<_>>()
@@ -523,10 +582,8 @@ impl Workspace {
             .id("log-detail")
             .flex()
             .flex_col()
-            .w(px(320.))
+            .w(px(self.settings.layout.log_detail_w))
             .flex_none()
-            .border_l_1()
-            .border_color(theme::border())
             .p(px(16.));
         let Some(d) = self.log_detail.clone() else {
             return panel.child(div().text_color(theme::text_muted()).child("Select a commit"));
@@ -538,7 +595,11 @@ impl Workspace {
         let short = d.hash[..d.hash.len().min(7)].to_string();
         let h = d.hash.clone();
         let (h1, h2, h3, h4, h5) = (h.clone(), h.clone(), h.clone(), h.clone(), h.clone());
-        let branches = if d.branches.is_empty() { "—".to_string() } else { d.branches.join(", ") };
+        let branches = match &d.branches {
+            None => "…".to_string(),
+            Some(b) if b.is_empty() => "—".to_string(),
+            Some(b) => b.join(", "),
+        };
 
         panel
             .child(div().text_size(px(15.)).font_weight(gpui::FontWeight::SEMIBOLD).line_height(px(21.)).child(subject))

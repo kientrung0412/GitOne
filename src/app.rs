@@ -1,6 +1,7 @@
 //! The main window: state, data loading, git operations and window chrome.
 
 use std::collections::HashSet;
+use std::sync::{Arc, Mutex};
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -40,6 +41,7 @@ actions!(
         SelectPrev,
         SelectNext,
         Quit,
+        ToggleTerminal,
     ]
 );
 
@@ -61,6 +63,8 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-8", TabSettings, ctx),
         KeyBinding::new("ctrl-,", TabSettings, ctx),
         KeyBinding::new("ctrl-q", Quit, ctx),
+        KeyBinding::new("ctrl-`", ToggleTerminal, ctx),
+        KeyBinding::new("ctrl-shift-`", ToggleTerminal, ctx),
         KeyBinding::new("up", SelectPrev, Some("List")),
         KeyBinding::new("down", SelectNext, Some("List")),
         KeyBinding::new("k", SelectPrev, Some("List")),
@@ -167,7 +171,8 @@ pub struct CommitDetail {
     pub hash: String,
     pub message: String,
     pub files: Vec<ChangedFile>,
-    pub branches: Vec<String>,
+    /// `None` while `git branch --contains` still runs (slow on huge histories).
+    pub branches: Option<Vec<String>>,
 }
 
 /// Everything read from the repository in one background pass.
@@ -210,7 +215,44 @@ impl Snapshot {
     }
 }
 
-fn load_snapshot(repo: &Repo, filter: &LogFilter) -> Snapshot {
+/// Commits read per batch: the first screenful appears at once, more follow on scroll.
+pub const LOG_FIRST_BATCH: usize = 1500;
+pub const LOG_BATCH: usize = 5000;
+
+/// The running `git log` plus the graph state for the rows read so far.
+pub struct LogFeed {
+    pub stream: git::LogStream,
+    pub graph: graph::GraphBuilder,
+}
+
+/// The first page of a freshly started log.
+pub struct LogPage {
+    pub key: String,
+    pub feed: Option<Arc<Mutex<LogFeed>>>,
+    pub commits: Vec<CommitInfo>,
+    pub graph: Vec<GraphRow>,
+    pub more: bool,
+    pub authors: Vec<String>,
+}
+
+fn start_log(repo: &Repo, filter: &LogFilter, key: String) -> Result<LogPage> {
+    let filtered = filter.author.is_some() || filter.since.is_some() || filter.path.is_some();
+    // `--date-order` walks the whole history before printing anything (about a second
+    // per few hundred thousand commits, even with a commit-graph); on big repositories
+    // stream in git's default order instead.
+    let ordered = repo.object_count() < 300_000;
+    let mut stream = repo.log_stream(filter, ordered)?;
+    let commits = stream.next_batch(LOG_FIRST_BATCH);
+    let mut builder = graph::GraphBuilder::new(filtered);
+    let more = !stream.done;
+    let graph = builder.push(&commits, more);
+    let feed = more.then(|| Arc::new(Mutex::new(LogFeed { stream, graph: builder })));
+    Ok(LogPage { key, feed, commits, graph, more, authors: repo.authors() })
+}
+
+/// Read repository state. The log is only restarted when refs, HEAD or the filter
+/// changed (`log_key`), so refreshing after focus changes stays cheap on huge histories.
+fn load_snapshot(repo: &Repo, filter: &LogFilter, log_key: &str, force_log: bool) -> (Snapshot, Option<LogPage>) {
     let mut s = Snapshot::default();
     s.head_branch = repo.head_branch();
     s.head_hash = repo.head_hash();
@@ -218,14 +260,21 @@ fn load_snapshot(repo: &Repo, filter: &LogFilter) -> Snapshot {
         Ok(b) => s.branches = b,
         Err(e) => s.error = Some(e.to_string()),
     }
-    match repo.log(filter) {
-        Ok(c) => s.commits = c,
-        Err(e) => s.error = Some(e.to_string()),
-    }
-    s.graph = graph::layout(&s.commits);
+    let key = format!("{:?}|{}|{:?}", s.head_hash, s.branches.signature, filter);
+    let page = if force_log || key != log_key {
+        match start_log(repo, filter, key) {
+            Ok(p) => Some(p),
+            Err(e) => {
+                s.error = Some(e.to_string());
+                None
+            }
+        }
+    } else {
+        None
+    };
     s.status = repo.status().unwrap_or_default();
     let mut stashes = repo.stashes();
-    for st in stashes.iter_mut().take(50) {
+    for st in stashes.iter_mut().take(10) {
         st.files = repo.stash_files(&st.reference).len();
     }
     s.stashes = stashes;
@@ -241,14 +290,13 @@ fn load_snapshot(repo: &Repo, filter: &LogFilter) -> Snapshot {
         s.rebase_head = repo.rebase_head_name();
     }
     s.recent = repo.recent_branches(3);
-    s.authors = repo.authors();
     if let Some(b) = s.branches.local.iter().find(|b| b.is_head) {
         s.ahead = b.ahead;
         s.behind = b.behind;
         s.upstream = b.upstream.clone();
     }
     s.default_branch = repo.default_branch(&s.branches);
-    s
+    (s, page)
 }
 
 #[derive(Clone)]
@@ -412,6 +460,34 @@ pub struct Settings {
     pub recent: Vec<PathBuf>,
     #[serde(default)]
     pub ui_font: Option<String>,
+    #[serde(default)]
+    pub layout: Layout,
+}
+
+/// Sizes of resizable panels, remembered between sessions.
+#[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct Layout {
+    pub commit_list_w: f32,
+    pub commit_msg_h: f32,
+    pub log_sidebar_w: f32,
+    pub log_detail_w: f32,
+    pub terminal_h: f32,
+}
+
+impl Default for Layout {
+    fn default() -> Self {
+        Layout { commit_list_w: 320., commit_msg_h: 118., log_sidebar_w: 220., log_detail_w: 320., terminal_h: 280. }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Split {
+    CommitList,
+    CommitMsg,
+    LogSidebar,
+    LogDetail,
+    Terminal,
 }
 
 impl Settings {
@@ -449,6 +525,11 @@ pub struct Workspace {
     pub log_since_label: &'static str,
     pub search: Entity<TextInput>,
     pub log_rows: Vec<usize>,
+    pub log_key: String,
+    pub log_feed: Option<Arc<Mutex<LogFeed>>>,
+    pub log_more: bool,
+    pub log_fetching: bool,
+    pub detail_generation: u64,
     pub log_sel: Option<String>,
     pub log_detail: Option<CommitDetail>,
     pub log_scroll: UniformListScrollHandle,
@@ -458,7 +539,9 @@ pub struct Workspace {
     pub commit_checked: HashSet<String>,
     pub known_paths: HashSet<String>,
     pub commit_file: Option<String>,
-    pub commit_diff: Option<FileDiff>,
+    pub commit_pane: Entity<crate::views::diff_pane::DiffPane>,
+    /// Splitter being dragged: (which, mouse start, value at start).
+    pub dragging: Option<(Split, f32, f32)>,
     pub diff_unified: bool,
     pub ignore_ws: bool,
     pub commit_msg: Entity<TextInput>,
@@ -506,6 +589,11 @@ pub struct Workspace {
     pub last_fetch: Option<String>,
     _subs: Vec<Subscription>,
     modal_sub: Option<Subscription>,
+
+    // terminal
+    pub terminal: Option<Entity<crate::views::terminal::TerminalView>>,
+    pub terminal_open: bool,
+    terminal_sub: Option<Subscription>,
 }
 
 impl Focusable for Workspace {
@@ -523,6 +611,10 @@ impl Workspace {
         let branch_page_search = cx.new(|cx| TextInput::new(cx, "Filter branches", false).small());
 
         let mut subs = Vec::new();
+        let commit_pane = cx.new(|cx| crate::views::diff_pane::DiffPane::new(true, cx));
+        subs.push(cx.subscribe(&commit_pane, |this: &mut Self, _, ev: &crate::views::diff_pane::DiffPaneEvent, cx| {
+            this.on_pane_event(ev, cx)
+        }));
         subs.push(cx.subscribe_in(&search, window, |this: &mut Self, _, ev: &InputEvent, _w, cx| {
             if let InputEvent::Changed = ev {
                 this.apply_search(cx);
@@ -588,11 +680,17 @@ impl Workspace {
             log_sel: None,
             log_detail: None,
             log_scroll: UniformListScrollHandle::new(),
+            log_key: String::new(),
+            log_feed: None,
+            log_more: false,
+            log_fetching: false,
+            detail_generation: 0,
             collapsed: HashSet::new(),
             commit_checked: HashSet::new(),
             known_paths: HashSet::new(),
             commit_file: None,
-            commit_diff: None,
+            commit_pane,
+            dragging: None,
             diff_unified: false,
             ignore_ws: false,
             commit_msg,
@@ -626,6 +724,9 @@ impl Workspace {
             last_fetch: None,
             _subs: subs,
             modal_sub: None,
+            terminal: None,
+            terminal_open: false,
+            terminal_sub: None,
         };
 
         let start = path.or_else(|| ws.settings.recent.first().cloned()).or_else(|| std::env::current_dir().ok());
@@ -648,6 +749,9 @@ impl Workspace {
                 window.set_window_title(&format!("{} — GitOne", repo.name()));
                 self.repo = Some(repo);
                 self.snap = Snapshot::default();
+                self.log_key.clear();
+                self.log_feed = None;
+                self.log_more = false;
                 self.log_filter = LogFilter::default();
                 self.log_since_label = "Date";
                 self.log_sel = None;
@@ -655,7 +759,8 @@ impl Workspace {
                 self.commit_checked.clear();
                 self.known_paths.clear();
                 self.commit_file = None;
-                self.commit_diff = None;
+                let r = self.repo.clone();
+                self.commit_pane.update(cx, |p, _| p.set_repo(r));
                 self.rebase = None;
                 self.merge_branch = None;
                 self.merge_preview = None;
@@ -664,6 +769,12 @@ impl Workspace {
                 self.stash_sel = 0;
                 self.git_cfg = None;
                 self.tab = Tab::Log;
+                // The shell belongs to the previous repository: start over.
+                self.terminal = None;
+                self.terminal_sub = None;
+                if self.terminal_open {
+                    self.show_terminal(window, cx);
+                }
                 self.reload(cx);
             }
             Err(e) => {
@@ -675,33 +786,104 @@ impl Workspace {
     }
 
     pub fn reload(&mut self, cx: &mut Context<Self>) {
+        self.reload_with(false, cx);
+    }
+
+    /// Reload and restart the log even if no ref moved (e.g. after `git commit-graph write`).
+    pub fn reload_log(&mut self, cx: &mut Context<Self>) {
+        self.reload_with(true, cx);
+    }
+
+    fn reload_with(&mut self, force_log: bool, cx: &mut Context<Self>) {
         let Some(repo) = self.repo.clone() else { return };
         self.load_generation += 1;
         let generation = self.load_generation;
         let filter = self.log_filter.clone();
+        let key = self.log_key.clone();
         self.loading = true;
         cx.notify();
         cx.spawn(async move |this, cx| {
-            let snap = cx
+            let (snap, page) = cx
                 .background_executor()
-                .spawn(async move { load_snapshot(&repo, &filter) })
+                .spawn(async move { load_snapshot(&repo, &filter, &key, force_log) })
                 .await;
             this.update(cx, |this, cx| {
                 if this.load_generation != generation {
                     return;
                 }
                 this.loading = false;
-                this.apply_snapshot(snap, cx);
+                this.apply_snapshot(snap, page, cx);
             })
             .ok();
         })
         .detach();
     }
 
-    fn apply_snapshot(&mut self, snap: Snapshot, cx: &mut Context<Self>) {
+    /// Read the next batch of the running log (called when the list nears its end).
+    pub fn load_more_log(&mut self, cx: &mut Context<Self>) {
+        if !self.log_more || self.log_fetching {
+            return;
+        }
+        let Some(feed) = self.log_feed.clone() else { return };
+        self.log_fetching = true;
+        cx.spawn(async move |this, cx| {
+            let f2 = feed.clone();
+            let (commits, rows, done) = cx
+                .background_executor()
+                .spawn(async move {
+                    let mut f = f2.lock().unwrap();
+                    let commits = f.stream.next_batch(LOG_BATCH);
+                    let done = f.stream.done;
+                    let rows = f.graph.push(&commits, !done);
+                    (commits, rows, done)
+                })
+                .await;
+            this.update(cx, |this, cx| {
+                this.log_fetching = false;
+                // A newer log replaced this one meanwhile.
+                if !this.log_feed.as_ref().is_some_and(|f| Arc::ptr_eq(f, &feed)) {
+                    return;
+                }
+                let start = this.snap.commits.len();
+                this.snap.commits.extend(commits);
+                this.snap.graph.extend(rows);
+                if done {
+                    this.log_more = false;
+                    this.log_feed = None;
+                }
+                if this.search.read(cx).text().trim().is_empty() {
+                    this.log_rows.extend(start..this.snap.commits.len());
+                    cx.notify();
+                } else {
+                    this.apply_search(cx);
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn apply_snapshot(&mut self, mut snap: Snapshot, page: Option<LogPage>, cx: &mut Context<Self>) {
         if let Some(err) = &snap.error {
             if self.snap.error.as_ref() != Some(err) {
                 self.show_toast(err.clone(), true, cx);
+            }
+        }
+        let log_changed = page.is_some();
+        match page {
+            Some(p) => {
+                snap.commits = p.commits;
+                snap.graph = p.graph;
+                snap.authors = p.authors;
+                self.log_key = p.key;
+                self.log_feed = p.feed;
+                self.log_more = p.more;
+                self.log_fetching = false;
+            }
+            None => {
+                snap.commits = std::mem::take(&mut self.snap.commits);
+                snap.graph = std::mem::take(&mut self.snap.graph);
+                snap.authors = std::mem::take(&mut self.snap.authors);
             }
         }
         self.snap = snap;
@@ -727,13 +909,15 @@ impl Workspace {
                 self.log_sel = None;
             }
         }
-        // Branch membership can change after any operation; always refresh the detail.
-        self.log_detail = None;
+        // Refs moved: branch membership of the selected commit may have changed.
+        if log_changed {
+            self.log_detail = None;
+        }
         if self.log_sel.is_none() {
             let head = self.snap.head_hash.clone();
             self.log_sel = head.or_else(|| self.snap.commits.first().map(|c| c.hash.clone()));
         }
-        self.load_log_detail();
+        self.load_log_detail(cx);
 
         // stash/shelf
         self.load_stash_detail();
@@ -755,7 +939,10 @@ impl Workspace {
                 .clone()
                 .filter(|b| Some(b) != self.snap.head_branch.as_ref());
         }
-        self.load_merge_preview(cx);
+        // The preview runs several git queries; only keep it fresh while it is visible.
+        if self.tab == Tab::Merge {
+            self.load_merge_preview(cx);
+        }
 
         // rebase plan refers to old commits after HEAD moved; rebuild lazily.
         if let Some(plan) = &self.rebase {
@@ -814,6 +1001,225 @@ impl Workspace {
             .ok();
         })
         .detach();
+    }
+
+    // ---------------------------------------------------------- layout
+
+    pub fn start_drag(&mut self, split: Split, pos: Point<Pixels>) {
+        let l = &self.settings.layout;
+        let (mouse, value) = match split {
+            Split::CommitList => (f32::from(pos.x), l.commit_list_w),
+            Split::LogSidebar => (f32::from(pos.x), l.log_sidebar_w),
+            Split::LogDetail => (f32::from(pos.x), l.log_detail_w),
+            Split::CommitMsg => (f32::from(pos.y), l.commit_msg_h),
+            Split::Terminal => (f32::from(pos.y), l.terminal_h),
+        };
+        self.dragging = Some((split, mouse, value));
+    }
+
+    fn drag_to(&mut self, split: Split, start: f32, value: f32, pos: Point<Pixels>, cx: &mut Context<Self>) {
+        let (x, y) = (f32::from(pos.x), f32::from(pos.y));
+        let l = &mut self.settings.layout;
+        match split {
+            Split::CommitList => l.commit_list_w = (value + x - start).clamp(220., 900.),
+            Split::LogSidebar => l.log_sidebar_w = (value + x - start).clamp(140., 520.),
+            Split::LogDetail => l.log_detail_w = (value - (x - start)).clamp(240., 900.),
+            Split::CommitMsg => l.commit_msg_h = (value - (y - start)).clamp(48., 600.),
+            Split::Terminal => l.terminal_h = (value - (y - start)).clamp(80., 1200.),
+        }
+        cx.notify();
+    }
+
+    fn end_drag(&mut self) {
+        self.dragging = None;
+        self.settings.save();
+    }
+
+    /// A thin divider with a wider invisible grab area.
+    pub fn splitter(&self, id: &'static str, split: Split, cx: &mut Context<Self>) -> impl IntoElement {
+        let vertical = matches!(split, Split::CommitMsg | Split::Terminal);
+        let active = self.dragging.map(|d| d.0) == Some(split);
+        let hit = div()
+            .id(id)
+            .absolute()
+            .when(!vertical, |d| d.top_0().bottom_0().left(px(-3.)).w(px(7.)).cursor_col_resize())
+            .when(vertical, |d| d.left_0().right_0().top(px(-3.)).h(px(7.)).cursor_row_resize())
+            .hover(|s| s.bg(theme::accent()))
+            .when(active, |d| d.bg(theme::accent()))
+            .on_mouse_down(MouseButton::Left, cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                cx.stop_propagation();
+                this.start_drag(split, ev.position);
+                cx.notify();
+            }));
+        div()
+            .relative()
+            .flex_none()
+            .bg(theme::border())
+            .when(!vertical, |d| d.w(px(1.)).h_full())
+            .when(vertical, |d| d.h(px(1.)).w_full())
+            .child(hit)
+    }
+
+    // ---------------------------------------------------------- terminal
+
+    pub fn toggle_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let focused = self.terminal.as_ref().is_some_and(|t| t.focus_handle(cx).is_focused(window));
+        if self.terminal_open && focused {
+            self.terminal_open = false;
+            window.focus(&self.focus);
+        } else {
+            self.show_terminal(window, cx);
+        }
+        cx.notify();
+    }
+
+    fn show_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.terminal.is_none() {
+            let cwd = self
+                .repo
+                .as_ref()
+                .map(|r| r.root.clone())
+                .or_else(dirs::home_dir)
+                .unwrap_or_else(|| PathBuf::from("."));
+            match crate::views::terminal::TerminalView::spawn(&cwd) {
+                Ok(p) => {
+                    let t = cx.new(|cx| crate::views::terminal::TerminalView::new(p, cx));
+                    self.terminal_sub = Some(cx.subscribe(&t, |this: &mut Self, _, _: &crate::views::terminal::TerminalEvent, cx| {
+                        this.terminal = None;
+                        this.terminal_sub = None;
+                        this.terminal_open = false;
+                        cx.notify();
+                    }));
+                    self.terminal = Some(t);
+                }
+                Err(e) => {
+                    self.show_toast(format!("Cannot start terminal: {e}"), true, cx);
+                    return;
+                }
+            }
+        }
+        self.terminal_open = true;
+        if let Some(t) = &self.terminal {
+            window.focus(&t.focus_handle(cx));
+        }
+    }
+
+    fn close_terminal(&mut self, kill: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.terminal_open = false;
+        if kill {
+            self.terminal = None;
+            self.terminal_sub = None;
+        }
+        window.focus(&self.focus);
+        cx.notify();
+    }
+
+    fn render_terminal_panel(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if !self.terminal_open {
+            return None;
+        }
+        let term = self.terminal.clone()?;
+        let title = term.read(cx).title.clone();
+        let cwd = self.repo.as_ref().map(|r| r.root.display().to_string()).unwrap_or_default();
+        Some(
+            div()
+                .flex()
+                .flex_col()
+                .flex_none()
+                .h(px(self.settings.layout.terminal_h))
+                .child(self.splitter("split-terminal", Split::Terminal, cx))
+                .child(
+                    div()
+                        .flex()
+                        .flex_none()
+                        .items_center()
+                        .gap(px(8.))
+                        .h(px(28.))
+                        .px(px(10.))
+                        .bg(theme::panel())
+                        .border_b_1()
+                        .border_color(theme::border())
+                        .text_size(px(12.))
+                        .child(ui::icon("icons/terminal.svg", 13., theme::text_muted()))
+                        .child(div().text_color(theme::text()).child("Terminal"))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .overflow_hidden()
+                                .whitespace_nowrap()
+                                .text_ellipsis()
+                                .text_color(theme::text_faint())
+                                .child(if title.is_empty() { cwd } else { title }),
+                        )
+                        .child(
+                            ui::link("term-new", "Restart")
+                                .on_click(cx.listener(|this, _, w, cx| {
+                                    this.terminal = None;
+                                    this.terminal_sub = None;
+                                    this.show_terminal(w, cx);
+                                    cx.notify();
+                                })),
+                        )
+                        .child(
+                            ui::link("term-hide", "Hide")
+                                .on_click(cx.listener(|this, _, w, cx| this.close_terminal(false, w, cx))),
+                        )
+                        .child(
+                            ui::link("term-kill", "Close")
+                                .on_click(cx.listener(|this, _, w, cx| this.close_terminal(true, w, cx))),
+                        ),
+                )
+                .child(div().flex_1().min_h_0().child(term))
+                .into_any_element(),
+        )
+    }
+
+    // ---------------------------------------------------------- diff windows
+
+    fn on_pane_event(&mut self, ev: &crate::views::diff_pane::DiffPaneEvent, cx: &mut Context<Self>) {
+        use crate::views::diff_pane::DiffPaneEvent;
+        match ev {
+            DiffPaneEvent::FileChanged => self.reload(cx),
+            DiffPaneEvent::PopOut(src) => self.open_diff_window(src.clone(), cx),
+        }
+    }
+
+    /// Open a diff in its own resizable window.
+    pub fn open_diff_window(&mut self, source: crate::views::diff_pane::DiffSource, cx: &mut Context<Self>) {
+        use crate::views::diff_pane::{DiffPane, DiffWindow};
+        let Some(repo) = self.repo.clone() else { return };
+        let title = format!("{} — {} — GitOne", source.path(), repo.name());
+        let bounds = gpui::Bounds::centered(None, gpui::size(px(1100.), px(760.)), cx);
+        let opened = cx.open_window(
+            gpui::WindowOptions {
+                window_bounds: Some(gpui::WindowBounds::Windowed(bounds)),
+                titlebar: Some(gpui::TitlebarOptions { title: Some(title.into()), ..Default::default() }),
+                window_min_size: Some(gpui::size(px(480.), px(300.))),
+                app_id: Some("gitone".into()),
+                focus: true,
+                show: true,
+                ..Default::default()
+            },
+            |window, cx| {
+                let pane = cx.new(|cx| {
+                    let mut p = DiffPane::new(false, cx);
+                    p.set_repo(Some(repo));
+                    p
+                });
+                pane.update(cx, |p, cx| p.set_source(Some(source), cx));
+                window.focus(&pane.focus_handle(cx));
+                cx.new(|_| DiffWindow { pane })
+            },
+        );
+        match opened {
+            Ok(handle) => {
+                if let Ok(root) = handle.update(cx, |w, _, _| w.pane.clone()) {
+                    self._subs.push(cx.subscribe(&root, |this: &mut Self, _, ev, cx| this.on_pane_event(ev, cx)));
+                }
+            }
+            Err(e) => self.show_toast(format!("Could not open a window: {e}"), true, cx),
+        }
     }
 
     pub fn show_toast(&mut self, message: impl Into<String>, error: bool, cx: &mut Context<Self>) {
@@ -1906,6 +2312,7 @@ impl Workspace {
                 Tab::Stash => format!("{} local changes on {}", self.snap.status.len(), self.snap.current()),
                 _ => match &self.last_fetch {
                     Some(t) => format!("✓ Fetched at {t}"),
+                    None if self.log_more => format!("{}+ commits loaded", self.snap.commits.len()),
                     None => format!("{} commits", self.snap.commits.len()),
                 },
             }
@@ -1915,7 +2322,7 @@ impl Workspace {
         } else {
             self.snap.current()
         };
-        let crlf = self.commit_diff.as_ref().map(|d| d.crlf).unwrap_or(false);
+        let crlf = self.commit_pane.read(cx).crlf();
         let _ = cx;
         div()
             .flex()
@@ -1933,6 +2340,21 @@ impl Workspace {
             .child(track)
             .child(div().flex_1())
             .when_some(self.repo.as_ref(), |d, r| d.child(r.root.display().to_string()))
+            .child(
+                div()
+                    .id("toggle-terminal")
+                    .flex()
+                    .items_center()
+                    .gap(px(4.))
+                    .px(px(6.))
+                    .rounded(px(3.))
+                    .cursor_pointer()
+                    .hover(|s| s.bg(theme::hover()).text_color(theme::text()))
+                    .when(self.terminal_open, |d| d.text_color(theme::text()))
+                    .child(ui::icon("icons/terminal.svg", 12., if self.terminal_open { theme::text() } else { theme::text_muted() }))
+                    .child("Terminal")
+                    .on_click(cx.listener(|this, _, w, cx| this.toggle_terminal(w, cx))),
+            )
             .child("UTF-8")
             .child(if crlf { "CRLF" } else { "LF" })
     }
@@ -2112,6 +2534,22 @@ impl Workspace {
                     .child(div().font_weight(gpui::FontWeight::SEMIBOLD).child(title.clone()))
                     .child(div().flex_1())
                     .child(self.render_diff_mode_switch(unified, true, cx))
+                    .child(
+                        ui::icon_button("popout-diff", "icons/popout.svg")
+                            .tooltip(ui::tooltip("Open in a separate window"))
+                            .on_click(cx.listener(|this, _, w, cx| {
+                                let Some(Modal::Diff { files, selected, from, to, .. }) = &this.modal else { return };
+                                let Some(f) = files.get(*selected) else { return };
+                                use crate::views::diff_pane::DiffSource;
+                                let src = if from == "<commit>" {
+                                    DiffSource::Commit { rev: to.clone().unwrap_or_else(|| "HEAD".into()), path: f.path.clone() }
+                                } else {
+                                    DiffSource::Revs { from: from.clone(), to: to.clone(), path: f.path.clone() }
+                                };
+                                this.close_overlays(w, cx);
+                                this.open_diff_window(src, cx);
+                            })),
+                    )
                     .child(ui::icon_button("close-diff", "icons/close.svg").on_click(cx.listener(|this, _, w, cx| this.close_overlays(w, cx)))),
             )
             .child(
@@ -2337,6 +2775,7 @@ impl Render for Workspace {
         let toast = self.render_toast(cx);
         let top = self.render_top_bar(window, cx);
         let status = self.render_status_bar(cx);
+        let terminal = self.render_terminal_panel(cx);
 
         div()
             .id("workspace")
@@ -2363,8 +2802,30 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &TabBranches, w, cx| this.switch_tab(Tab::Branches, w, cx)))
             .on_action(cx.listener(|this, _: &TabSettings, w, cx| this.switch_tab(Tab::Settings, w, cx)))
             .on_action(cx.listener(|_, _: &Quit, _, cx| cx.quit()))
+            .on_action(cx.listener(|this, _: &ToggleTerminal, w, cx| this.toggle_terminal(w, cx)))
+            .on_mouse_move(cx.listener(|this, ev: &gpui::MouseMoveEvent, _, cx| {
+                if let Some((split, start, value)) = this.dragging {
+                    if ev.pressed_button != Some(MouseButton::Left) {
+                        this.end_drag();
+                        cx.notify();
+                        return;
+                    }
+                    this.drag_to(split, start, value, ev.position, cx);
+                }
+            }))
+            .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, cx| {
+                if this.dragging.is_some() {
+                    this.end_drag();
+                    cx.notify();
+                }
+            }))
+            .when(self.dragging.is_some(), |d| {
+                let vertical = matches!(self.dragging, Some((Split::CommitMsg | Split::Terminal, _, _)));
+                d.cursor(if vertical { gpui::CursorStyle::ResizeUpDown } else { gpui::CursorStyle::ResizeLeftRight })
+            })
             .child(top)
             .child(div().flex().flex_1().min_h_0().child(content))
+            .children(terminal)
             .child(status)
             .when(overlay_open, |d| {
                 d.child(

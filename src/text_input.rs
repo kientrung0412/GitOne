@@ -97,6 +97,8 @@ pub struct TextInput {
     pub min_rows: usize,
     pub mono: bool,
     pub small: bool,
+    /// Fits in a 22px diff row.
+    pub inline: bool,
     last_lines: Vec<(usize, ShapedLine)>,
     last_bounds: Option<Bounds<Pixels>>,
     last_line_height: Pixels,
@@ -119,6 +121,7 @@ impl TextInput {
             min_rows: if multiline { 4 } else { 1 },
             mono: false,
             small: false,
+            inline: false,
             last_lines: Vec::new(),
             last_bounds: None,
             last_line_height: px(18.),
@@ -129,6 +132,11 @@ impl TextInput {
 
     pub fn mono(mut self) -> Self {
         self.mono = true;
+        self
+    }
+
+    pub fn inline(mut self) -> Self {
+        self.inline = true;
         self
     }
 
@@ -846,9 +854,9 @@ impl Render for TextInput {
             .bg(theme::input_bg())
             .border_1()
             .border_color(if focused { theme::accent() } else { theme::border_strong() })
-            .rounded(px(5.))
-            .px(px(8.))
-            .py(px(if self.small { 3. } else { 6. }))
+            .rounded(px(if self.inline { 2. } else { 5. }))
+            .px(px(if self.inline { 3. } else { 8. }))
+            .py(px(if self.inline { 1. } else if self.small { 3. } else { 6. }))
             .overflow_hidden();
         if self.mono {
             frame = frame.font_family(theme::MONO_FONT).text_size(px(12.5)).line_height(px(18.));

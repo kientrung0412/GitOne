@@ -1,6 +1,8 @@
 pub mod branches;
 pub mod commit;
 pub mod conflicts;
+pub mod diff_pane;
+pub mod terminal;
 pub mod diff_view;
 pub mod log;
 pub mod merge;

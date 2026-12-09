@@ -252,7 +252,7 @@ impl Workspace {
         let remote: Vec<_> = self.snap.branches.remote.iter().filter(|b| matches(&b.name)).cloned().collect();
         if !remote.is_empty() {
             list = list.child(section(format!("REMOTE · {}", remote.len())));
-            for (i, b) in remote.iter().enumerate() {
+            for (i, b) in remote.iter().enumerate().take(500) {
                 list = list.child(row(("bpage-remote", i), b.name.clone(), 1, String::new(), String::new(), b.time, false, false, cx));
             }
         }

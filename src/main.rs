@@ -6,6 +6,8 @@ mod conflict;
 mod diff;
 mod git;
 mod graph;
+mod highlight;
+mod text_file;
 mod text_input;
 mod theme;
 mod ui;
@@ -53,6 +55,8 @@ fn main() {
         }
         text_input::bind_keys(cx);
         app::bind_keys(cx);
+        views::diff_pane::bind_keys(cx);
+        views::terminal::bind_keys(cx);
 
         let bounds = Bounds::centered(None, size(px(1440.), px(900.)), cx);
         let window = cx
