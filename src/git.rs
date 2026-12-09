@@ -885,7 +885,8 @@ impl Repo {
             sh_quote_path(&exe),
             sh_quote_path(&todo_file)
         );
-        let mut args: Vec<String> = vec!["rebase".into(), "-i".into()];
+        // Uncommitted changes are stashed and restored around the rebase.
+        let mut args: Vec<String> = vec!["rebase".into(), "-i".into(), "--autostash".into()];
         if onto != upstream {
             args.push("--onto".into());
             args.push(onto.into());
@@ -900,6 +901,81 @@ impl Repo {
         );
         let _ = std::fs::remove_file(&todo_file);
         r
+    }
+
+    /// Orders commits reachable from HEAD oldest first, with the commits that
+    /// follow the oldest one up to HEAD. Fails for commits not on the branch
+    /// or when merges lie in between (a linear rebase would flatten them).
+    fn linear_range(&self, hashes: &[String]) -> Result<(String, Vec<String>)> {
+        if hashes.is_empty() {
+            anyhow::bail!("No commits selected");
+        }
+        let mut with_depth = Vec::new();
+        for h in hashes {
+            let ok = self.run_raw(["merge-base", "--is-ancestor", h, "HEAD"]).map(|o| o.ok).unwrap_or(false);
+            if !ok {
+                anyhow::bail!("{} is not on the current branch; only its own commits can be changed", &h[..h.len().min(7)]);
+            }
+            let n: usize = self.run(["rev-list", "--count", &format!("{h}..HEAD")])?.trim().parse().unwrap_or(0);
+            with_depth.push((n, h.clone()));
+        }
+        with_depth.sort_by(|a, b| b.0.cmp(&a.0));
+        let oldest = with_depth[0].1.clone();
+        let merges = self.run(["rev-list", "--count", "--merges", &format!("{oldest}..HEAD")])?.trim().parse::<usize>().unwrap_or(0);
+        if merges > 0 {
+            anyhow::bail!("There are merge commits after {}; use Interactive Rebase instead", &oldest[..oldest.len().min(7)]);
+        }
+        if self.run_raw(["rev-parse", "-q", "--verify", &format!("{oldest}^2")]).map(|o| o.ok).unwrap_or(false) {
+            anyhow::bail!("{} is a merge commit; use Interactive Rebase instead", &oldest[..oldest.len().min(7)]);
+        }
+        let mut seq = vec![oldest.clone()];
+        seq.extend(self.commits_between(&oldest, "HEAD")?.into_iter().map(|c| c.hash));
+        Ok((oldest, seq))
+    }
+
+    fn rebase_from(&self, oldest: &str, todo: &str) -> Result<String> {
+        let parent = format!("{oldest}^");
+        let upstream = if self.rev_parse(&parent).is_some() { parent } else { "--root".into() };
+        self.rebase_interactive(&upstream, &upstream, todo)
+    }
+
+    /// Removes commits from the current branch, keeping the ones after them.
+    pub fn drop_commits(&self, hashes: &[String]) -> Result<String> {
+        let (oldest, seq) = self.linear_range(hashes)?;
+        let drop: std::collections::HashSet<&str> = hashes.iter().map(|h| h.as_str()).collect();
+        let mut todo = String::new();
+        for h in &seq {
+            if drop.contains(h.as_str()) {
+                todo.push_str(&format!("drop {h}\n"));
+            } else {
+                todo.push_str(&format!("pick {h}\n"));
+            }
+        }
+        if seq.iter().all(|h| drop.contains(h.as_str())) {
+            // Everything after the parent goes: an empty todo would abort the rebase.
+            todo.push_str("noop\n");
+        }
+        self.rebase_from(&oldest, &todo)
+    }
+
+    /// Melds consecutive commits of the current branch into the oldest one,
+    /// keeping all their messages.
+    pub fn squash_commits(&self, hashes: &[String]) -> Result<String> {
+        if hashes.len() < 2 {
+            anyhow::bail!("Select at least two commits to squash");
+        }
+        let (oldest, seq) = self.linear_range(hashes)?;
+        let set: std::collections::HashSet<&str> = hashes.iter().map(|h| h.as_str()).collect();
+        let last = seq.iter().rposition(|h| set.contains(h.as_str())).unwrap_or(0);
+        if seq[..=last].iter().any(|h| !set.contains(h.as_str())) {
+            anyhow::bail!("Only consecutive commits can be squashed");
+        }
+        let mut todo = String::new();
+        for (i, h) in seq.iter().enumerate() {
+            let verb = if i == 0 || i > last { "pick" } else { "squash" };
+            todo.push_str(&format!("{verb} {h}\n"));
+        }
+        self.rebase_from(&oldest, &todo)
     }
 
     /// Change the message of any commit reachable from HEAD.

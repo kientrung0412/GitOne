@@ -102,8 +102,71 @@ impl Workspace {
     }
 
     fn select_commit(&mut self, hash: String, cx: &mut Context<Self>) {
+        self.log_selected = std::collections::HashSet::from([hash.clone()]);
+        self.log_anchor = Some(hash.clone());
+        self.focus_commit(hash, cx);
+    }
+
+    /// Shows `hash` in the detail panel without changing the selection.
+    fn focus_commit(&mut self, hash: String, cx: &mut Context<Self>) {
         self.log_sel = Some(hash);
         self.load_log_detail(cx);
+        cx.notify();
+    }
+
+    fn row_of(&self, hash: &str) -> Option<usize> {
+        self.log_rows.iter().position(|&i| self.snap.commits[i].hash == hash)
+    }
+
+    /// Selects every row between the anchor and `row` (Shift+click, Shift+arrows).
+    fn select_range_to(&mut self, row: usize, cx: &mut Context<Self>) {
+        let anchor = self.log_anchor.as_deref().and_then(|h| self.row_of(h)).unwrap_or(row);
+        let (a, b) = if anchor <= row { (anchor, row) } else { (row, anchor) };
+        self.log_selected = self.log_rows[a..=b].iter().map(|&i| self.snap.commits[i].hash.clone()).collect();
+        let hash = self.snap.commits[self.log_rows[row]].hash.clone();
+        self.focus_commit(hash, cx);
+    }
+
+    fn toggle_in_selection(&mut self, hash: String, cx: &mut Context<Self>) {
+        if self.log_selected.contains(&hash) && self.log_selected.len() > 1 {
+            self.log_selected.remove(&hash);
+            if self.log_sel.as_deref() == Some(hash.as_str()) {
+                if let Some(other) = self.selected_commits().into_iter().next() {
+                    self.focus_commit(other, cx);
+                }
+            }
+            cx.notify();
+            return;
+        }
+        if let Some(cur) = self.log_sel.clone() {
+            self.log_selected.insert(cur);
+        }
+        self.log_selected.insert(hash.clone());
+        self.log_anchor = Some(hash.clone());
+        self.focus_commit(hash, cx);
+    }
+
+    fn extend_log_selection(&mut self, delta: i32, cx: &mut Context<Self>) {
+        if self.log_rows.is_empty() {
+            return;
+        }
+        if self.log_anchor.is_none() {
+            self.log_anchor = self.log_sel.clone();
+        }
+        let cur = self.log_sel.as_deref().and_then(|h| self.row_of(h)).unwrap_or(0) as i32;
+        let next = (cur + delta).clamp(0, self.log_rows.len() as i32 - 1) as usize;
+        self.log_scroll.scroll_to_item(next, ScrollStrategy::Center);
+        self.select_range_to(next, cx);
+    }
+
+    fn show_selected_diff(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(h) = self.log_sel.clone() {
+            self.dispatch(Act::ShowCommitDiff(h, None), window, cx);
+        }
+    }
+
+    fn select_all_commits(&mut self, cx: &mut Context<Self>) {
+        self.log_selected = self.log_rows.iter().map(|&i| self.snap.commits[i].hash.clone()).collect();
         cx.notify();
     }
 
@@ -535,6 +598,33 @@ impl Workspace {
             .track_focus(&self.focus)
             .on_action(cx.listener(|this, _: &crate::app::SelectPrev, _, cx| this.move_log_selection(-1, cx)))
             .on_action(cx.listener(|this, _: &crate::app::SelectNext, _, cx| this.move_log_selection(1, cx)))
+            .on_action(cx.listener(|this, _: &crate::app::ExtendPrev, _, cx| this.extend_log_selection(-1, cx)))
+            .on_action(cx.listener(|this, _: &crate::app::ExtendNext, _, cx| this.extend_log_selection(1, cx)))
+            .on_action(cx.listener(|this, _: &crate::app::SelectAllRows, _, cx| this.select_all_commits(cx)))
+            .on_action(cx.listener(|this, _: &crate::app::OpenSelected, w, cx| this.show_selected_diff(w, cx)))
+            .on_action(cx.listener(|this, _: &crate::app::ShowDiff, w, cx| this.show_selected_diff(w, cx)))
+            .on_action(cx.listener(|this, _: &crate::app::DropSelected, w, cx| {
+                let hs = this.selected_commits();
+                if !hs.is_empty() {
+                    this.dispatch(Act::DropCommits(hs), w, cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &crate::app::CopySelected, w, cx| {
+                let hs = this.selected_commits();
+                if !hs.is_empty() {
+                    this.dispatch(Act::CopyHashes(hs), w, cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &crate::app::SquashSelected, w, cx| {
+                let hs = this.selected_commits();
+                if hs.len() >= 2 {
+                    this.dispatch(Act::SquashCommits(hs), w, cx);
+                } else {
+                    this.show_toast("Select two or more commits to squash (Ctrl+click or Shift+click)", false, cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &crate::app::FirstRow, _, cx| this.move_log_selection(i32::MIN / 2, cx)))
+            .on_action(cx.listener(|this, _: &crate::app::LastRow, _, cx| this.move_log_selection(i32::MAX / 2, cx)))
             .flex()
             .flex_col()
             .flex_1()
@@ -548,7 +638,9 @@ impl Workspace {
         let ci = self.log_rows[ix];
         let c: &CommitInfo = &self.snap.commits[ci];
         let g: Option<GraphRow> = if searching { None } else { self.snap.graph.get(ci).cloned() };
-        let selected = self.log_sel.as_deref() == Some(c.hash.as_str());
+        let focused = self.log_sel.as_deref() == Some(c.hash.as_str());
+        let selected = focused || self.log_selected.contains(&c.hash);
+        let multi = self.log_selected.len() > 1;
         let is_head = self.snap.head_hash.as_deref() == Some(c.hash.as_str());
         let hash = c.hash.clone();
         let hash2 = c.hash.clone();
@@ -586,6 +678,9 @@ impl Workspace {
             .cursor_pointer()
             .when(selected, |d| d.bg(theme::selected()))
             .when(!selected, |d| d.hover(|s| s.bg(theme::hover())))
+            // The focused row of a multi-selection gets an accent edge.
+            .border_l_2()
+            .border_color(if multi && focused { theme::accent() } else { gpui::transparent_black() })
             .child(graph_cell)
             .child(
                 div()
@@ -603,12 +698,26 @@ impl Workspace {
             .child(div().w(px(132.)).flex_none().whitespace_nowrap().text_color(theme::text_muted()).child(ui::format_time(c.time)))
             .on_click(cx.listener(move |this, ev: &gpui::ClickEvent, w, cx| {
                 window_focus(this, w);
+                let m = ev.modifiers();
+                if m.control || m.platform {
+                    this.toggle_in_selection(hash.clone(), cx);
+                    return;
+                }
+                if m.shift {
+                    this.select_range_to(ix, cx);
+                    return;
+                }
                 this.select_commit(hash.clone(), cx);
                 if ev.click_count() >= 2 {
                     this.dispatch(Act::ShowCommitDiff(hash.clone(), None), w, cx);
                 }
             }))
             .on_mouse_down(MouseButton::Right, cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                if this.log_selected.len() > 1 && this.log_selected.contains(&hash2) {
+                    let items = this.multi_commit_menu_items(this.selected_commits());
+                    this.open_menu(ev.position, items, cx);
+                    return;
+                }
                 this.select_commit(hash2.clone(), cx);
                 let items = this.commit_menu_items(&hash3);
                 this.open_menu(ev.position, items, cx);

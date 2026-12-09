@@ -235,6 +235,47 @@ impl Workspace {
         }
     }
 
+    /// Moves the file selection through the visible file rows.
+    fn move_file_selection(&mut self, delta: i32, cx: &mut Context<Self>) {
+        let files: Vec<usize> = self
+            .commit_rows
+            .iter()
+            .filter_map(|r| match r {
+                CommitRow::File { idx, .. } => Some(*idx),
+                _ => None,
+            })
+            .collect();
+        if files.is_empty() {
+            return;
+        }
+        let cur = self
+            .commit_file
+            .as_ref()
+            .and_then(|p| files.iter().position(|&i| &self.snap.status[i].path == p));
+        let next = match cur {
+            Some(c) => (c as i64 + delta as i64).clamp(0, files.len() as i64 - 1) as usize,
+            None => 0,
+        };
+        self.commit_file = Some(self.snap.status[files[next]].path.clone());
+        self.load_commit_diff(cx);
+    }
+
+    fn toggle_selected_file(&mut self, cx: &mut Context<Self>) {
+        if let Some(p) = self.commit_file.clone() {
+            if !self.commit_checked.remove(&p) {
+                self.commit_checked.insert(p);
+            }
+            cx.notify();
+        }
+    }
+
+    fn open_selected_file_diff(&mut self, cx: &mut Context<Self>) {
+        let file = self.commit_file.as_ref().and_then(|p| self.snap.status.iter().find(|f| &f.path == p)).cloned();
+        if let Some(f) = file {
+            self.open_diff_window(DiffSource::Working(f), cx);
+        }
+    }
+
     fn file_row(&self, i: usize, f: &ChangedFile, depth: usize, flat: bool, cx: &mut Context<Self>) -> AnyElement {
         let checked = self.commit_checked.contains(&f.path);
         let selected = self.commit_file.as_deref() == Some(f.path.as_str());
@@ -273,9 +314,13 @@ impl Workspace {
                     .child(name),
             )
             .when(flat, |d| d.child(div().text_color(theme::text_muted()).text_size(px(12.)).whitespace_nowrap().overflow_hidden().child(dir)))
-            .on_click(cx.listener(move |this, _, _, cx| {
+            .on_click(cx.listener(move |this, ev: &gpui::ClickEvent, w, cx| {
+                w.focus(&this.focus);
                 this.commit_file = Some(p2.clone());
                 this.load_commit_diff(cx);
+                if ev.click_count() >= 2 {
+                    this.open_selected_file_diff(cx);
+                }
             }))
             .on_mouse_down(MouseButton::Right, cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
                 let items = vec![
@@ -322,6 +367,24 @@ impl Workspace {
             .py(px(4.))
             .into_any_element()
         };
+
+        let list = div()
+            .id("commit-files-keys")
+            .key_context("List")
+            .track_focus(&self.focus)
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h_0()
+            .on_action(cx.listener(|this, _: &crate::app::SelectPrev, _, cx| this.move_file_selection(-1, cx)))
+            .on_action(cx.listener(|this, _: &crate::app::SelectNext, _, cx| this.move_file_selection(1, cx)))
+            .on_action(cx.listener(|this, _: &crate::app::FirstRow, _, cx| this.move_file_selection(i32::MIN / 2, cx)))
+            .on_action(cx.listener(|this, _: &crate::app::LastRow, _, cx| this.move_file_selection(i32::MAX / 2, cx)))
+            .on_action(cx.listener(|this, _: &crate::app::ToggleCheck, _, cx| this.toggle_selected_file(cx)))
+            .on_action(cx.listener(|this, _: &crate::app::OpenSelected, _, cx| this.open_selected_file_diff(cx)))
+            .on_action(cx.listener(|this, _: &crate::app::ShowDiff, _, cx| this.open_selected_file_diff(cx)))
+            .on_action(cx.listener(|this, _: &crate::app::DropSelected, w, cx| this.rollback_checked(w, cx)))
+            .child(list);
 
         let flat = self.settings.commit_flat;
         let toolbar = div()
@@ -421,7 +484,7 @@ impl Workspace {
             .flex_none()
             .child(left_header)
             .child(toolbar)
-            .child(div().flex().flex_col().flex_1().min_h_0().child(list))
+            .child(list)
             .child(self.splitter("split-commit-msg", Split::CommitMsg, cx))
             .child(form);
 

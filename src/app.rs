@@ -40,10 +40,66 @@ actions!(
         TabSettings,
         SelectPrev,
         SelectNext,
+        ExtendPrev,
+        ExtendNext,
+        SelectAllRows,
         Quit,
         ToggleTerminal,
+        Pull,
+        Push,
+        NewBranch,
+        BranchPopup,
+        StashChanges,
+        RollbackSelected,
+        FocusFilter,
+        ShowShortcuts,
+        ShowDiff,
+        DropSelected,
+        CopySelected,
+        SquashSelected,
+        OpenSelected,
+        FirstRow,
+        LastRow,
+        ToggleCheck,
     ]
 );
+
+/// Every keyboard shortcut: (keys as shown, what it does, where it works).
+/// Shown by F1 and kept in step with `bind_keys`.
+pub const SHORTCUTS: &[(&str, &str, &str)] = &[
+    ("Ctrl+1 … Ctrl+8", "Log, Commit, Stash, Rebase, Merge, Conflicts, Branches, Settings", "Anywhere"),
+    ("Ctrl+K", "Commit screen, cursor in the message", "Anywhere"),
+    ("Ctrl+Shift+K", "Push", "Anywhere"),
+    ("Ctrl+T", "Pull (update the current branch)", "Anywhere"),
+    ("Ctrl+Shift+F", "Fetch all remotes", "Anywhere"),
+    ("F5 / Ctrl+R", "Refresh", "Anywhere"),
+    ("Ctrl+B", "Branch popup", "Anywhere"),
+    ("Ctrl+Shift+N", "New branch", "Anywhere"),
+    ("Ctrl+Alt+S", "Stash local changes", "Anywhere"),
+    ("Ctrl+F", "Search commits / filter files / filter branches", "Anywhere"),
+    ("Ctrl+`", "Show or hide the terminal", "Anywhere"),
+    ("Ctrl+O", "Open repository", "Anywhere"),
+    ("F1 / Ctrl+/", "This list", "Anywhere"),
+    ("Esc", "Close menu or dialog; clear a multi-selection", "Anywhere"),
+    ("↑ ↓ / J K", "Previous / next commit", "Log"),
+    ("Home / End", "First / last commit", "Log"),
+    ("Shift+↑ ↓, Shift+click", "Select a range of commits", "Log"),
+    ("Ctrl+click", "Add or remove a commit from the selection", "Log"),
+    ("Ctrl+A", "Select all loaded commits", "Log"),
+    ("Enter / Ctrl+D", "Show the commit's diff", "Log"),
+    ("Ctrl+Shift+C", "Copy revision numbers", "Log"),
+    ("Ctrl+Shift+S", "Squash the selected commits", "Log"),
+    ("Delete", "Drop the selected commits", "Log"),
+    ("↑ ↓", "Previous / next file", "Commit"),
+    ("Space", "Check or uncheck the file", "Commit"),
+    ("Enter / Ctrl+D", "Open the file's diff in a window", "Commit"),
+    ("Delete / Ctrl+Alt+Z", "Rollback the checked files", "Commit"),
+    ("Ctrl+Enter", "Commit", "Commit message"),
+    ("Tab / Ctrl+Space", "Insert / show completions", "Commit message"),
+    ("Ctrl+F, F3, Shift+F3", "Find in the diff, next / previous match", "Diff"),
+    ("Double-click", "Edit a line (Enter saves, Esc cancels)", "Diff"),
+    ("Ctrl+Shift+C / V", "Copy / paste", "Terminal"),
+];
 
 pub fn bind_keys(cx: &mut App) {
     let ctx = Some("Workspace");
@@ -65,10 +121,31 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-q", Quit, ctx),
         KeyBinding::new("ctrl-`", ToggleTerminal, ctx),
         KeyBinding::new("ctrl-shift-`", ToggleTerminal, ctx),
+        KeyBinding::new("ctrl-k", TabCommit, ctx),
+        KeyBinding::new("ctrl-shift-k", Push, ctx),
+        KeyBinding::new("ctrl-t", Pull, ctx),
+        KeyBinding::new("ctrl-b", BranchPopup, ctx),
+        KeyBinding::new("ctrl-shift-n", NewBranch, ctx),
+        KeyBinding::new("ctrl-alt-s", StashChanges, ctx),
+        KeyBinding::new("ctrl-alt-z", RollbackSelected, ctx),
+        KeyBinding::new("ctrl-f", FocusFilter, ctx),
+        KeyBinding::new("f1", ShowShortcuts, ctx),
+        KeyBinding::new("ctrl-/", ShowShortcuts, ctx),
+        KeyBinding::new("enter", OpenSelected, Some("List")),
+        KeyBinding::new("ctrl-d", ShowDiff, Some("List")),
+        KeyBinding::new("delete", DropSelected, Some("List")),
+        KeyBinding::new("ctrl-shift-c", CopySelected, Some("List")),
+        KeyBinding::new("ctrl-shift-s", SquashSelected, Some("List")),
+        KeyBinding::new("home", FirstRow, Some("List")),
+        KeyBinding::new("end", LastRow, Some("List")),
+        KeyBinding::new("space", ToggleCheck, Some("List")),
         KeyBinding::new("up", SelectPrev, Some("List")),
         KeyBinding::new("down", SelectNext, Some("List")),
         KeyBinding::new("k", SelectPrev, Some("List")),
         KeyBinding::new("j", SelectNext, Some("List")),
+        KeyBinding::new("shift-up", ExtendPrev, Some("List")),
+        KeyBinding::new("shift-down", ExtendNext, Some("List")),
+        KeyBinding::new("ctrl-a", SelectAllRows, Some("List")),
     ]);
 }
 
@@ -312,6 +389,12 @@ pub enum Act {
     RebaseFrom(String),
     ResetTo(String, &'static str),
     ShowCommitDiff(String, Option<String>),
+    // several commits (newest first)
+    CopyHashes(Vec<String>),
+    CherryPickMany(Vec<String>),
+    RevertMany(Vec<String>),
+    SquashCommits(Vec<String>),
+    DropCommits(Vec<String>),
     // branches
     Checkout(String),
     CheckoutRemote(String),
@@ -417,6 +500,7 @@ pub enum ConfirmPurpose {
     DeleteShelf(usize),
     Discard(Vec<String>),
     Reset(String, &'static str),
+    DropCommits(Vec<String>),
     AbortOp,
     RemoveRemote(String),
     UnsetConfig(String),
@@ -438,6 +522,7 @@ pub enum Modal {
         danger: bool,
         purpose: ConfirmPurpose,
     },
+    Shortcuts,
     Diff {
         title: String,
         files: Vec<ChangedFile>,
@@ -537,6 +622,10 @@ pub struct Workspace {
     pub log_fetching: bool,
     pub detail_generation: u64,
     pub log_sel: Option<String>,
+    /// Commits selected together with Ctrl/Shift (always includes `log_sel`).
+    pub log_selected: HashSet<String>,
+    /// Where a Shift range starts.
+    pub log_anchor: Option<String>,
     pub log_detail: Option<CommitDetail>,
     pub log_scroll: UniformListScrollHandle,
     pub collapsed: HashSet<&'static str>,
@@ -694,6 +783,8 @@ impl Workspace {
             search,
             log_rows: Vec::new(),
             log_sel: None,
+            log_selected: HashSet::new(),
+            log_anchor: None,
             log_detail: None,
             log_scroll: UniformListScrollHandle::new(),
             log_key: String::new(),
@@ -933,6 +1024,15 @@ impl Workspace {
                 self.log_sel = None;
             }
         }
+        if self.log_selected.len() > 1 {
+            let commits = &self.snap.commits;
+            self.log_selected.retain(|h| commits.iter().any(|c| &c.hash == h));
+        }
+        if let Some(sel) = &self.log_sel {
+            if self.log_selected.len() <= 1 {
+                self.log_selected = HashSet::from([sel.clone()]);
+            }
+        }
         // Refs moved: branch membership of the selected commit may have changed.
         if log_changed {
             self.log_detail = None;
@@ -1082,6 +1182,16 @@ impl Workspace {
             .when(!vertical, |d| d.w(px(1.)).h_full())
             .when(vertical, |d| d.h(px(1.)).w_full())
             .child(hit)
+    }
+
+    /// Rollback the checked files (Commit screen), after confirmation.
+    pub fn rollback_checked(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let paths: Vec<String> = self.snap.status.iter().filter(|f| self.commit_checked.contains(&f.path)).map(|f| f.path.clone()).collect();
+        if paths.is_empty() {
+            self.show_toast("No files are checked", false, cx);
+            return;
+        }
+        self.dispatch(Act::DiscardFiles(paths), window, cx);
     }
 
     // ---------------------------------------------------------- completion
@@ -1563,6 +1673,16 @@ impl Workspace {
                         .collect();
                     self.run_git("Rollback", cx, move |r| r.discard(&files).map(|_| String::new()));
                 }
+                ConfirmPurpose::DropCommits(hashes) => {
+                    let n = hashes.len();
+                    self.log_selected.clear();
+                    self.run_git_then(
+                        format!("Drop {n} commit{}", if n == 1 { "" } else { "s" }),
+                        cx,
+                        move |r| r.drop_commits(&hashes),
+                        Self::after_conflicting_op,
+                    );
+                }
                 ConfirmPurpose::Reset(hash, mode) => {
                     self.run_git(format!("Reset ({mode})"), cx, move |r| r.run(["reset", &format!("--{mode}"), &hash]));
                 }
@@ -1577,7 +1697,7 @@ impl Workspace {
                     });
                 }
             },
-            Modal::Diff { .. } => {}
+            Modal::Diff { .. } | Modal::Shortcuts => {}
         }
         cx.notify();
     }
@@ -1775,6 +1895,67 @@ impl Workspace {
                         }));
                     }
                 }
+            }
+            Act::CopyHashes(hs) => {
+                let n = hs.len();
+                cx.write_to_clipboard(ClipboardItem::new_string(hs.join("\n")));
+                self.show_toast(format!("Copied {n} revision numbers"), false, cx);
+            }
+            Act::CherryPickMany(mut hs) => {
+                // Oldest first, so they apply in their original order.
+                hs.reverse();
+                let n = hs.len();
+                self.run_git_then(
+                    format!("Cherry-pick {n} commits"),
+                    cx,
+                    move |r| {
+                        let mut args = vec!["cherry-pick".to_string()];
+                        args.extend(hs);
+                        r.run(args)
+                    },
+                    Self::after_conflicting_op,
+                );
+            }
+            Act::RevertMany(hs) => {
+                let n = hs.len();
+                self.run_git_then(
+                    format!("Revert {n} commits"),
+                    cx,
+                    move |r| {
+                        let mut args = vec!["revert".to_string(), "--no-edit".to_string()];
+                        args.extend(hs);
+                        r.run(args)
+                    },
+                    Self::after_conflicting_op,
+                );
+            }
+            Act::SquashCommits(hs) => {
+                let n = hs.len();
+                self.log_selected.clear();
+                self.run_git_then(format!("Squash {n} commits"), cx, move |r| r.squash_commits(&hs), Self::after_conflicting_op);
+            }
+            Act::DropCommits(hs) => {
+                let n = hs.len();
+                let list: String = hs
+                    .iter()
+                    .take(8)
+                    .map(|h| {
+                        let subject = self.snap.commits.iter().find(|c| &c.hash == h).map(|c| c.subject.clone()).unwrap_or_default();
+                        format!("\n  {}  {}", &h[..h.len().min(7)], subject)
+                    })
+                    .collect();
+                let more = if n > 8 { format!("\n  … and {} more", n - 8) } else { String::new() };
+                self.open_confirm(
+                    if n == 1 { "Drop Commit".to_string() } else { format!("Drop {n} Commits") },
+                    format!(
+                        "Remove from ‘{current}’:{list}{more}\n\nLater commits are kept and rewritten. Local changes are stashed and restored. Undo with git reflog."
+                    ),
+                    "Drop",
+                    true,
+                    ConfirmPurpose::DropCommits(hs),
+                    window,
+                    cx,
+                );
             }
             Act::RebaseFrom(h) => {
                 self.build_rebase_plan_from(&h, cx);
@@ -2087,6 +2268,7 @@ impl Workspace {
             MenuItem::new("Revert Commit", Act::Revert(h.clone())),
             MenuItem::new("Edit Commit Message…", Act::EditMessage(h.clone())),
             MenuItem::new("Interactively Rebase from Here…", Act::RebaseFrom(h.clone())).hint("Squash, fixup, drop"),
+            MenuItem::new("Drop Commit…", Act::DropCommits(vec![h.clone()])).danger().hint("Del"),
             MenuItem::sep(),
             MenuItem::new("Checkout Revision", Act::CheckoutRevision(h.clone())),
             MenuItem::new("New Branch…", Act::NewBranchAt(h.clone())),
@@ -2099,6 +2281,30 @@ impl Workspace {
             items.push(MenuItem::new("Reset Current Branch to Here (hard)", Act::ResetTo(h, "hard")).danger());
         }
         items
+    }
+
+    /// Selected commits, newest first (log order).
+    pub fn selected_commits(&self) -> Vec<String> {
+        if self.log_selected.len() <= 1 {
+            return self.log_sel.iter().cloned().collect();
+        }
+        self.snap.commits.iter().filter(|c| self.log_selected.contains(&c.hash)).map(|c| c.hash.clone()).collect()
+    }
+
+    pub fn multi_commit_menu_items(&self, hashes: Vec<String>) -> Vec<MenuItem> {
+        let n = hashes.len();
+        let oldest = hashes.last().cloned().unwrap_or_default();
+        vec![
+            MenuItem::header(format!("{n} commits selected")),
+            MenuItem::new("Copy Revision Numbers", Act::CopyHashes(hashes.clone())).hint("Ctrl+Shift+C"),
+            MenuItem::sep(),
+            MenuItem::new(format!("Cherry-Pick {n} Commits"), Act::CherryPickMany(hashes.clone())),
+            MenuItem::new(format!("Revert {n} Commits"), Act::RevertMany(hashes.clone())),
+            MenuItem::new(format!("Squash {n} Commits"), Act::SquashCommits(hashes.clone())).hint("Ctrl+Shift+S"),
+            MenuItem::new("Interactively Rebase from Oldest…", Act::RebaseFrom(oldest)),
+            MenuItem::sep(),
+            MenuItem::new(format!("Drop {n} Commits…"), Act::DropCommits(hashes)).danger().hint("Del"),
+        ]
     }
 
     pub fn branch_menu_items(&self, name: &str, remote: bool) -> Vec<MenuItem> {
@@ -2347,6 +2553,7 @@ impl Workspace {
                     format!("{tracked} modified file{}, {un} unversioned", if tracked == 1 { "" } else { "s" })
                 }
                 Tab::Stash => format!("{} local changes on {}", self.snap.status.len(), self.snap.current()),
+                Tab::Log if self.log_selected.len() > 1 => format!("{} commits selected", self.log_selected.len()),
                 _ => match &self.last_fetch {
                     Some(t) => format!("✓ Fetched at {t}"),
                     None if self.log_more => format!("{}+ commits loaded", self.snap.commits.len()),
@@ -2518,6 +2725,7 @@ impl Workspace {
                 )
                 .into_any_element(),
             Modal::Diff { .. } => self.render_diff_modal(window, cx),
+            Modal::Shortcuts => render_shortcuts(cx),
         };
         Some(
             div()
@@ -2789,6 +2997,61 @@ pub fn render_menu_panel(
         }))
 }
 
+fn render_shortcuts(cx: &mut Context<Workspace>) -> AnyElement {
+    let mut body = div().id("shortcuts").flex().flex_col().max_h(px(620.)).overflow_y_scroll().px(px(20.)).pb(px(16.));
+    let mut last = "";
+    for (i, (keys, what, place)) in SHORTCUTS.iter().enumerate() {
+        if *place != last {
+            last = place;
+            body = body.child(div().pt(px(12.)).pb(px(4.)).child(ui::section_label(place.to_uppercase())));
+        }
+        body = body.child(
+            div()
+                .id(("shortcut", i))
+                .flex()
+                .items_center()
+                .gap(px(16.))
+                .h(px(26.))
+                .child(
+                    div()
+                        .w(px(190.))
+                        .flex_none()
+                        .child(
+                            div()
+                                .px(px(6.))
+                                .py(px(1.))
+                                .rounded(px(4.))
+                                .bg(theme::input_bg())
+                                .border_1()
+                                .border_color(theme::border())
+                                .font_family(theme::MONO_FONT)
+                                .text_size(px(12.))
+                                .text_color(theme::text())
+                                .child(*keys),
+                        ),
+                )
+                .child(div().flex_1().min_w_0().text_color(theme::text_muted()).child(*what)),
+        );
+    }
+    div()
+        .w(px(780.))
+        .flex()
+        .flex_col()
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .h(px(48.))
+                .px(px(20.))
+                .border_b_1()
+                .border_color(theme::border())
+                .child(div().flex_1().text_size(px(16.)).font_weight(gpui::FontWeight::SEMIBOLD).child("Keyboard Shortcuts"))
+                .child(ui::icon_button("shortcuts-close", "icons/close.svg").on_click(cx.listener(|this, _, w, cx| this.close_overlays(w, cx)))),
+        )
+        .child(body)
+        .into_any_element()
+}
+
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let content: AnyElement = if self.repo.is_none() {
@@ -2828,7 +3091,13 @@ impl Render for Workspace {
             .text_size(px(13.))
             .on_action(cx.listener(|this, _: &Refresh, _, cx| this.reload(cx)))
             .on_action(cx.listener(|this, _: &Fetch, _, cx| this.do_fetch(cx)))
-            .on_action(cx.listener(|this, _: &CloseOverlay, w, cx| this.close_overlays(w, cx)))
+            .on_action(cx.listener(|this, _: &CloseOverlay, w, cx| {
+                let had_overlay = this.menu.is_some() || this.modal.is_some() || this.branch_popup;
+                if !had_overlay && this.log_selected.len() > 1 {
+                    this.log_selected = this.log_sel.iter().cloned().collect();
+                }
+                this.close_overlays(w, cx)
+            }))
             .on_action(cx.listener(|this, _: &OpenRepository, w, cx| this.dispatch(Act::OpenRepoPicker, w, cx)))
             .on_action(cx.listener(|this, _: &TabLog, w, cx| this.switch_tab(Tab::Log, w, cx)))
             .on_action(cx.listener(|this, _: &TabCommit, w, cx| this.switch_tab(Tab::Commit, w, cx)))
@@ -2840,6 +3109,37 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &TabSettings, w, cx| this.switch_tab(Tab::Settings, w, cx)))
             .on_action(cx.listener(|_, _: &Quit, _, cx| cx.quit()))
             .on_action(cx.listener(|this, _: &ToggleTerminal, w, cx| this.toggle_terminal(w, cx)))
+            .on_action(cx.listener(|this, _: &Pull, _, cx| this.do_pull(cx)))
+            .on_action(cx.listener(|this, _: &Push, _, cx| this.do_push(cx)))
+            .on_action(cx.listener(|this, _: &NewBranch, w, cx| this.dispatch(Act::PromptNewBranch, w, cx)))
+            .on_action(cx.listener(|this, _: &StashChanges, w, cx| this.dispatch(Act::PromptStash, w, cx)))
+            .on_action(cx.listener(|this, _: &RollbackSelected, w, cx| this.rollback_checked(w, cx)))
+            .on_action(cx.listener(|this, _: &BranchPopup, w, cx| {
+                this.menu = None;
+                this.modal = None;
+                this.branch_popup = true;
+                this.branch_sub = None;
+                this.branch_search.update(cx, |i, cx| i.set_text("", cx));
+                w.focus(&this.branch_search.focus_handle(cx));
+                cx.notify();
+            }))
+            .on_action(cx.listener(|this, _: &ShowShortcuts, w, cx| {
+                this.close_overlays(w, cx);
+                this.modal = Some(Modal::Shortcuts);
+                cx.notify();
+            }))
+            .on_action(cx.listener(|this, _: &FocusFilter, w, cx| {
+                let input = match this.tab {
+                    Tab::Commit => Some(this.commit_filter.clone()),
+                    Tab::Branches => Some(this.branch_page_search.clone()),
+                    Tab::Log => Some(this.search.clone()),
+                    _ => None,
+                };
+                if let Some(i) = input {
+                    w.focus(&i.focus_handle(cx));
+                    i.update(cx, |i, cx| i.select_all_text(cx));
+                }
+            }))
             .on_mouse_move(cx.listener(|this, ev: &gpui::MouseMoveEvent, _, cx| {
                 if let Some((split, start, value)) = this.dragging {
                     if ev.pressed_button != Some(MouseButton::Left) {

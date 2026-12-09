@@ -8,8 +8,8 @@
 
 | Màn hình | Chức năng |
 |---|---|
-| **Log** | Đồ thị nhánh (graph), lọc theo nhánh / tác giả / thời gian / đường dẫn, tìm theo nội dung hoặc hash. Click chuột phải vào commit để Cherry-Pick, Revert, Edit Message, Interactive Rebase từ đây, Checkout, tạo nhánh/tag, Reset (soft/mixed/hard). |
-| **Commit** | Danh sách file thay đổi có checkbox, diff side-by-side hoặc unified so với HEAD, bỏ qua khoảng trắng, Amend, Commit và Commit + Push, Rollback file. |
+| **Log** | Đồ thị nhánh (graph), lọc theo nhánh / tác giả / thời gian / đường dẫn, tìm theo nội dung hoặc hash. Click chuột phải vào commit để Cherry-Pick, Revert, Edit Message, Interactive Rebase từ đây, **Drop Commit** (xóa commit, các commit sau được giữ lại), Checkout, tạo nhánh/tag, Reset (soft/mixed/hard). **Chọn nhiều commit** bằng `Ctrl+click`, `Shift+click`, `Shift+↑↓` hoặc `Ctrl+A` rồi Cherry-Pick / Revert / **Squash** / **Drop** / copy hash cùng lúc. Thay đổi chưa commit được tự stash và khôi phục. |
+| **Commit** | Danh sách file thay đổi dạng **cây thư mục** (gộp thư mục chỉ có một con, checkbox cho cả thư mục, mở/thu tất cả, ô lọc file, chuyển về danh sách phẳng), có checkbox, diff side-by-side hoặc unified so với HEAD, bỏ qua khoảng trắng, Amend, Commit và Commit + Push, Rollback file. |
 | **Commit message** | Gợi ý khi gõ: loại commit (`feat:`, `fix:`, `refactor:`…) ở đầu dòng tiêu đề; **tên file / đường dẫn** của các file thay đổi (gõ `Auth` → `AuthController`, `AuthController.kt`); từ hay dùng trong lịch sử commit của repo; từ vựng commit/lập trình và **từ điển tiếng Anh** (~274 000 từ). `Tab` chèn gợi ý, `↑` `↓` rồi `Enter` để chọn, `Ctrl+Space` mở thêm **snippet**: danh sách file sẽ commit (mỗi dòng `- path`) hoặc tên file cách nhau bởi dấu phẩy. **Kiểm tra chính tả**: từ sai gạch dưới lượn sóng đỏ, chuột phải (hoặc `Ctrl+Space`) để xem từ đúng hoặc *Add to dictionary* (lưu ở `dictionary.txt` cạnh `settings.json`). Tên file, định danh `camelCase`/`snake_case` và đoạn trong dấu `` ` `` không bị đánh dấu. |
 | **Diff** | Tô màu cú pháp theo loại file (Java, Kotlin, C/C++, AIDL, Android.bp, Makefile, Python, Rust, Go, JS/TS, XML, JSON, YAML, Shell…). Tìm kiếm trong file (`Ctrl+F`, `F3` / `Shift+F3`). Rollback từng khối (nút ↺) hoặc từng dòng (chuột phải → *Rollback line*). Sửa trực tiếp: nhấp đúp vào dòng bên phải để sửa, `Enter` lưu, `Esc` hủy; chuột phải để chèn / xóa dòng. Nút ⧉ mở diff thành **cửa sổ riêng** có thể kéo giãn, đặt sang màn hình khác. |
 | **Terminal** | Terminal tích hợp ở cạnh dưới (`` Ctrl+` `` hoặc nút *Terminal* ở thanh trạng thái), mở sẵn tại thư mục repository: bash/`$SHELL` trên Linux, PowerShell trên Windows. Hỗ trợ màu 256/truecolor, chương trình toàn màn hình (vim, less, htop), cuộn lại 10 000 dòng, chọn bằng chuột, `Ctrl+Shift+C` / `Ctrl+Shift+V`, chuột phải để sao chép/dán. |
@@ -18,7 +18,7 @@
 | **Merge** | Chọn nhánh, tùy chọn `--no-ff`, `--ff-only`, `--squash`, `--no-commit`, `--no-verify`, xem trước các commit sẽ vào và cảnh báo file có thể xung đột. |
 | **Conflicts** | Giải quyết xung đột 3 cột (Yours / Result / Theirs), nút `»` `«`, Accept both, Accept Yours/Theirs cho cả file, tự áp dụng các khối không xung đột, Continue / Abort merge, rebase, cherry-pick. |
 | **Settings** | Cấu hình git riêng của project (`git config --local`, ghi vào `.git/config`): identity (`user.name`, `user.email`, `user.signingkey`); các tùy chọn hay dùng như `core.autocrlf`, `pull.rebase`, `pull.ff`, `merge.ff`, `push.default`, `push.autoSetupRemote`, `fetch.prune`, `rebase.autoStash`, `rebase.updateRefs`, `commit.gpgsign`… kèm giá trị global đang được kế thừa; thêm / sửa / xóa remote; bảng toàn bộ entry local với Edit / Unset / Add entry. Chọn font giao diện (JetBrains Mono hoặc Inter). |
-| **Branches** | Popup nhánh trên thanh tiêu đề (tìm kiếm, gần đây, local, remote) với menu con: Checkout, New Branch, Checkout and Rebase, Compare, Diff với working tree, Rebase/Merge, Push, Rename, Delete. Trang quản lý nhánh và tag. |
+| **Branches** | Nhánh được **nhóm theo tiền tố** (`feature/`, `bugfix/`…) và **theo mã task ở đầu tên** (`PROJ-123-login`, `PROJ-123-tests` → nhóm `#PROJ-123`) ở trang Branches, sidebar Log và popup nhánh; có nút chuyển về danh sách phẳng. Popup nhánh trên thanh tiêu đề (tìm kiếm, gần đây, local, remote) với menu con: Checkout, New Branch, Checkout and Rebase, Compare, Diff với working tree, Rebase/Merge, Push, Rename, Delete. Trang quản lý nhánh và tag. |
 
 Giao diện dùng font **JetBrains Mono** (nhúng sẵn Regular / Medium / SemiBold / Bold, giấy phép OFL); có thể đổi sang Inter trong Settings → Appearance.
 
@@ -83,18 +83,37 @@ File chạy nằm ở `target/release/gitone` (Linux) hoặc `target\release\git
 
 ## Phím tắt
 
+Nhấn `F1` (hoặc `Ctrl+/`) trong ứng dụng để xem toàn bộ danh sách.
+
 | Phím | Tác dụng |
 |---|---|
 | `Ctrl+1` … `Ctrl+8` | Chuyển tab Log, Commit, Stash, Rebase, Merge, Conflicts, Branches, Settings |
-| `Ctrl+,` | Mở Settings |
-| `Ctrl+Enter` | Commit (trong ô commit message) |
-| `F5` / `Ctrl+R` | Tải lại trạng thái repository |
+| `Ctrl+K` | Màn Commit, con trỏ ở ô message |
+| `Ctrl+Shift+K` | Push |
+| `Ctrl+T` | Pull |
 | `Ctrl+Shift+F` | Fetch tất cả remote |
-| `Ctrl+O` | Mở repository |
-| `↑` `↓` | Di chuyển trong danh sách commit |
-| `Esc` | Đóng menu / hộp thoại |
+| `F5` / `Ctrl+R` | Tải lại trạng thái repository |
+| `Ctrl+B` | Popup nhánh |
+| `Ctrl+Shift+N` | Tạo nhánh mới |
+| `Ctrl+Alt+S` | Stash thay đổi |
+| `Ctrl+F` | Tìm commit / lọc file / lọc nhánh (trong diff: tìm trong file) |
 | `` Ctrl+` `` | Mở / ẩn terminal |
-| `Tab` / `Ctrl+Space` | Chèn gợi ý / mở gợi ý, snippet và sửa chính tả trong commit message |
+| `Ctrl+O` | Mở repository |
+| `Esc` | Đóng menu / hộp thoại, bỏ chọn nhiều commit |
+| **Log** | |
+| `↑` `↓` / `J` `K`, `Home` `End` | Di chuyển trong danh sách commit |
+| `Shift+↑↓`, `Shift+click`, `Ctrl+click`, `Ctrl+A` | Chọn nhiều commit |
+| `Enter` / `Ctrl+D` | Xem diff của commit |
+| `Ctrl+Shift+C` | Copy hash các commit đã chọn |
+| `Ctrl+Shift+S` | Squash các commit đã chọn |
+| `Delete` | Drop (xóa) các commit đã chọn |
+| **Commit** | |
+| `↑` `↓`, `Space` | Chọn file, tick / bỏ tick |
+| `Enter` / `Ctrl+D` | Mở diff của file thành cửa sổ riêng |
+| `Delete` / `Ctrl+Alt+Z` | Rollback các file đã tick |
+| `Ctrl+Enter` | Commit |
+| `Tab` / `Ctrl+Space` | Chèn / mở gợi ý trong commit message |
+| **Diff** | |
 | `Ctrl+F`, `F3`, `Shift+F3` | Tìm trong diff, kết quả sau / trước |
 | Nhấp đúp dòng diff | Sửa dòng trực tiếp (`Enter` lưu, `Esc` hủy) |
 
@@ -109,6 +128,7 @@ src/
   diff.rs         phân tích unified diff thành dòng side-by-side / unified
   highlight.rs    tô màu cú pháp theo loại file
   completion.rs   gợi ý từ, snippet tên file và kiểm tra chính tả cho commit message
+  tree.rs         dựng cây thư mục / nhóm nhánh theo tiền tố và mã task
   text_file.rs    đọc/ghi file giữ nguyên kiểu xuống dòng, rollback và sửa từng dòng
   conflict.rs     mô hình xung đột 3 chiều (từ git merge-file --diff3)
   text_input.rs   ô nhập văn bản một/nhiều dòng có hỗ trợ IME

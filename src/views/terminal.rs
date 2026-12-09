@@ -38,7 +38,9 @@ pub fn bind_keys(cx: &mut App) {
     let ctx = Some("Terminal");
     let keys = [
         "f5", "ctrl-r", "ctrl-shift-f", "escape", "ctrl-o", "ctrl-1", "ctrl-2", "ctrl-3", "ctrl-4", "ctrl-5",
-        "ctrl-6", "ctrl-7", "ctrl-8", "ctrl-,", "ctrl-q", "up", "down", "k", "j",
+        "ctrl-6", "ctrl-7", "ctrl-8", "ctrl-,", "ctrl-q", "up", "down", "k", "j", "ctrl-k", "ctrl-t", "ctrl-b",
+        "ctrl-f", "ctrl-d", "ctrl-a", "ctrl-/", "ctrl-shift-k", "ctrl-shift-n", "ctrl-alt-s", "ctrl-alt-z", "f1",
+        "enter", "delete", "home", "end", "space",
     ];
     cx.bind_keys(keys.iter().map(|k| KeyBinding::new(k, NoAction, ctx)));
 }
