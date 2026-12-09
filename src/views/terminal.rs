@@ -64,6 +64,7 @@ pub fn bind_keys(cx: &mut App) {
         "ctrl-d",
         "ctrl-a",
         "ctrl-/",
+        "ctrl-alt-c",
         "ctrl-shift-k",
         "ctrl-shift-n",
         "ctrl-alt-s",

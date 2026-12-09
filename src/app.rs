@@ -53,6 +53,7 @@ actions!(
         RollbackSelected,
         FocusFilter,
         ShowShortcuts,
+        CheckSyntax,
         ShowDiff,
         DropSelected,
         CopySelected,
@@ -86,6 +87,11 @@ pub const SHORTCUTS: &[(&str, &str, &str)] = &[
         "Anywhere",
     ),
     ("Ctrl+`", "Show or hide the terminal", "Anywhere"),
+    (
+        "Ctrl+Alt+C",
+        "Check the syntax of the changed files",
+        "Anywhere",
+    ),
     ("Ctrl+O", "Open repository", "Anywhere"),
     ("F1 / Ctrl+/", "This list", "Anywhere"),
     (
@@ -167,6 +173,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-f", FocusFilter, ctx),
         KeyBinding::new("f1", ShowShortcuts, ctx),
         KeyBinding::new("ctrl-/", ShowShortcuts, ctx),
+        KeyBinding::new("ctrl-alt-c", CheckSyntax, ctx),
         KeyBinding::new("enter", OpenSelected, Some("List")),
         KeyBinding::new("ctrl-d", ShowDiff, Some("List")),
         KeyBinding::new("delete", DropSelected, Some("List")),
@@ -597,6 +604,13 @@ pub enum Modal {
         purpose: ConfirmPurpose,
     },
     Shortcuts,
+    /// Syntax check results; `commit` is set when they hold up a commit (and push).
+    Syntax {
+        files: Vec<(String, Vec<crate::syntax_check::Issue>)>,
+        checked: usize,
+        hidden: usize,
+        commit: Option<bool>,
+    },
     Diff {
         title: String,
         files: Vec<ChangedFile>,
@@ -627,6 +641,9 @@ pub struct Settings {
     /// Branches as a flat list instead of grouped by prefix / task.
     #[serde(default)]
     pub branches_flat: bool,
+    /// Commit without checking the syntax of the files first.
+    #[serde(default)]
+    pub skip_syntax_check: bool,
 }
 
 /// Sizes of resizable panels, remembered between sessions.
@@ -719,6 +736,10 @@ pub struct Workspace {
     // commit
     pub commit_checked: HashSet<String>,
     pub known_paths: HashSet<String>,
+    /// Syntax check results of changed files, by path.
+    pub syntax: HashMap<String, crate::views::syntax::SyntaxEntry>,
+    pub syntax_gen: usize,
+    pub syntax_running: bool,
     pub commit_file: Option<String>,
     pub commit_pane: Entity<crate::views::diff_pane::DiffPane>,
     /// Splitter being dragged: (which, mouse start, value at start).
@@ -922,6 +943,9 @@ impl Workspace {
             branch_tree_open: HashMap::new(),
             commit_checked: HashSet::new(),
             known_paths: HashSet::new(),
+            syntax: HashMap::new(),
+            syntax_gen: 0,
+            syntax_running: false,
             commit_file: None,
             commit_pane,
             dragging: None,
@@ -1156,6 +1180,7 @@ impl Workspace {
         self.commit_checked.retain(|p| current.contains(p));
         let paths_changed = current != self.known_paths;
         self.known_paths = current;
+        self.refresh_syntax(crate::views::syntax::After::Nothing, cx);
         if paths_changed || log_changed {
             self.refresh_completer(cx);
         }
@@ -2025,6 +2050,8 @@ impl Workspace {
                 }
             },
             Modal::Diff { .. } | Modal::Shortcuts => {}
+            // Enter does not commit past syntax errors: that takes the button.
+            m @ Modal::Syntax { .. } => self.modal = Some(m),
         }
         cx.notify();
     }
@@ -2119,6 +2146,24 @@ impl Workspace {
         if message.trim().is_empty() {
             self.show_toast("Enter a commit message first.", true, cx);
             window.focus(&self.commit_msg.focus_handle(cx));
+            return;
+        }
+        self.commit_step(and_push, false, cx);
+    }
+
+    /// Commits the checked files; unless `verified`, checks their syntax first
+    /// and stops to show any errors.
+    pub fn commit_step(&mut self, and_push: bool, verified: bool, cx: &mut Context<Self>) {
+        let message = self.commit_msg.read(cx).text();
+        if !verified
+            && !self.settings.skip_syntax_check
+            && self
+                .snap
+                .status
+                .iter()
+                .any(|f| self.commit_checked.contains(&f.path))
+        {
+            self.refresh_syntax(crate::views::syntax::After::Commit(and_push), cx);
             return;
         }
         let mut paths: Vec<String> = Vec::new();
@@ -3443,6 +3488,7 @@ impl Workspace {
                 .into_any_element(),
             Modal::Diff { .. } => self.render_diff_modal(window, cx),
             Modal::Shortcuts => render_shortcuts(cx),
+            Modal::Syntax { .. } => self.render_syntax_modal(cx),
         };
         Some(
             div()
@@ -4014,6 +4060,10 @@ impl Render for Workspace {
                 this.branch_search.update(cx, |i, cx| i.set_text("", cx));
                 w.focus(&this.branch_search.focus_handle(cx));
                 cx.notify();
+            }))
+            .on_action(cx.listener(|this, _: &CheckSyntax, w, cx| {
+                this.close_overlays(w, cx);
+                this.refresh_syntax(crate::views::syntax::After::ShowResults, cx);
             }))
             .on_action(cx.listener(|this, _: &ShowShortcuts, w, cx| {
                 this.close_overlays(w, cx);

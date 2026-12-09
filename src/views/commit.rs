@@ -431,6 +431,7 @@ impl Workspace {
         let p2 = f.path.clone();
         let p3 = f.path.clone();
         let color = ui::status_color(f.status);
+        let issues = self.syntax_issues_of(&f.path);
         // Moves and renames say where the file came from.
         let moved_from = f
             .old_path
@@ -505,6 +506,28 @@ impl Workspace {
                         .whitespace_nowrap()
                         .overflow_hidden()
                         .child(from),
+                )
+            })
+            .when(issues > 0, |d| {
+                d.child(div().flex_1()).child(
+                    div()
+                        .id(("csyntax", i))
+                        .flex()
+                        .flex_none()
+                        .items_center()
+                        .gap(px(3.))
+                        .px(px(5.))
+                        .h(px(18.))
+                        .rounded(px(4.))
+                        .bg(theme::red().opacity(0.16))
+                        .text_color(theme::red())
+                        .text_size(px(11.))
+                        .tooltip(ui::tooltip(format!(
+                            "{issues} possible syntax error{} (Ctrl+Alt+C to list)",
+                            if issues == 1 { "" } else { "s" }
+                        )))
+                        .child(ui::icon("icons/warning.svg", 10., theme::red()))
+                        .child(issues.to_string()),
                 )
             })
             .on_click(cx.listener(move |this, ev: &gpui::ClickEvent, w, cx| {
@@ -652,6 +675,13 @@ impl Workspace {
                 )
             })
             .child(
+                ui::icon_button("c-syntax", "icons/syntax.svg")
+                    .tooltip(ui::tooltip("Check syntax (Ctrl+Alt+C)"))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.refresh_syntax(crate::views::syntax::After::ShowResults, cx)
+                    })),
+            )
+            .child(
                 ui::icon_button(
                     "c-view",
                     if flat {
@@ -737,18 +767,40 @@ impl Workspace {
             })
             .child(
                 div()
-                    .id("amend")
                     .flex()
+                    .flex_wrap()
                     .items_center()
-                    .gap(px(8.))
-                    .cursor_pointer()
-                    .child(ui::checkbox("amend-box", self.amend))
+                    .gap_x(px(18.))
+                    .gap_y(px(6.))
                     .child(
                         div()
-                            .text_color(theme::text_muted())
-                            .child("Amend previous commit"),
+                            .id("amend")
+                            .flex()
+                            .items_center()
+                            .gap(px(8.))
+                            .cursor_pointer()
+                            .child(ui::checkbox("amend-box", self.amend))
+                            .child(div().text_color(theme::text_muted()).child("Amend previous commit"))
+                            .on_click(cx.listener(|this, _, _, cx| this.toggle_amend(cx))),
                     )
-                    .on_click(cx.listener(|this, _, _, cx| this.toggle_amend(cx))),
+                    .child(
+                        div()
+                            .id("syntax-before")
+                            .flex()
+                            .items_center()
+                            .gap(px(8.))
+                            .cursor_pointer()
+                            .tooltip(ui::tooltip(
+                                "Before committing, check the syntax of the checked files and list any errors",
+                            ))
+                            .child(ui::checkbox("syntax-before-box", !self.settings.skip_syntax_check))
+                            .child(div().text_color(theme::text_muted()).child("Check syntax"))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.settings.skip_syntax_check = !this.settings.skip_syntax_check;
+                                this.settings.save();
+                                cx.notify();
+                            })),
+                    ),
             )
             .child(
                 div()

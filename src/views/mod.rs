@@ -8,4 +8,5 @@ pub mod merge;
 pub mod rebase;
 pub mod settings;
 pub mod stash;
+pub mod syntax;
 pub mod terminal;

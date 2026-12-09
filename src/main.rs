@@ -8,6 +8,7 @@ mod diff;
 mod git;
 mod graph;
 mod highlight;
+mod syntax_check;
 mod text_file;
 mod text_input;
 mod theme;
@@ -40,8 +41,27 @@ fn main() {
         };
         std::process::exit(code);
     }
+    // Syntax check from the command line (scripts, pre-commit hooks):
+    // prints `path:line:col: message`, exits with 1 when something is wrong.
+    if args.len() >= 2 && args[1] == "--check-syntax" {
+        use std::io::Write;
+        let mut stdout = std::io::stdout().lock();
+        let mut bad = false;
+        for path in &args[2..] {
+            let Ok(text) = std::fs::read(path) else {
+                eprintln!("{path}: cannot read");
+                bad = true;
+                continue;
+            };
+            for i in syntax_check::check(path, &text).unwrap_or_default() {
+                let _ = writeln!(stdout, "{path}:{}:{}: {}", i.line, i.col, i.message);
+                bad = true;
+            }
+        }
+        std::process::exit(bad as i32);
+    }
     if args.iter().any(|a| a == "--help" || a == "-h") {
-        println!("GitOne - a Git client\n\nUsage: gitone [REPOSITORY_PATH]");
+        println!("GitOne - a Git client\n\nUsage: gitone [REPOSITORY_PATH]\n       gitone --check-syntax FILE...");
         return;
     }
     if args.iter().any(|a| a == "--version" || a == "-V") {

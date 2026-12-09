@@ -907,6 +907,18 @@ const fn lang(family: Family, keywords: &'static [&'static str]) -> Lang {
     }
 }
 
+impl Lang {
+    /// Braces, brackets and parentheses nest (C, Java, Kotlin, Android.bp…).
+    pub fn c_like(&self) -> bool {
+        self.family == Family::CLike
+    }
+
+    /// `#if` / `#define` lines (C, C++, Objective-C).
+    pub fn preprocessor(&self) -> bool {
+        self.preprocessor
+    }
+}
+
 /// Pick a language from a file path, or `None` for plain text.
 pub fn detect(path: &str) -> Option<Lang> {
     let name = path.rsplit(['/', '\\']).next().unwrap_or(path);

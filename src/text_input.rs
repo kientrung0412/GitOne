@@ -543,6 +543,8 @@ impl TextInput {
     }
 
     fn submit(&mut self, _: &Submit, _: &mut Window, cx: &mut Context<Self>) {
+        self.popup = None;
+        cx.notify();
         cx.emit(InputEvent::Submit);
     }
 

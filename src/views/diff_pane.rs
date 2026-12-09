@@ -2,6 +2,7 @@
 //! windows: syntax highlighting, search (Ctrl+F), side-by-side / unified, and — for
 //! working-tree files — rollback of single lines or whole blocks and in-place editing.
 
+use std::collections::HashMap;
 use std::ops::Range;
 use std::rc::Rc;
 
@@ -15,6 +16,7 @@ use gpui::{
 use crate::diff::{self, FileDiff, LineKind};
 use crate::git::{ChangedFile, FileStatus, Repo};
 use crate::highlight::{self, Highlighter, Spans};
+use crate::syntax_check::{self, Issue};
 use crate::text_file::TextFile;
 use crate::text_input::{InputEvent, TextInput};
 use crate::theme;
@@ -110,6 +112,22 @@ impl DiffSource {
         }
     }
 
+    /// Whether the right side is checked for syntax errors, and the committed
+    /// version to compare with (its issues are not reported again).
+    fn syntax_base(&self) -> Option<Option<String>> {
+        if !self.on_disk() {
+            return None;
+        }
+        Some(match self {
+            DiffSource::Working(f) => match f.status {
+                FileStatus::Untracked | FileStatus::Added => None,
+                _ => Some(format!("HEAD:{}", f.old_path.as_deref().unwrap_or(&f.path))),
+            },
+            DiffSource::Revs { from, path, .. } => Some(format!("{from}:{path}")),
+            DiffSource::Commit { .. } => None,
+        })
+    }
+
     /// The left side is HEAD, so restoring it is a rollback.
     fn can_rollback(&self) -> bool {
         matches!(self, DiffSource::Working(f) if !matches!(f.status, FileStatus::Untracked | FileStatus::Deleted | FileStatus::Moved))
@@ -140,6 +158,9 @@ pub struct Prepared {
     old: Vec<Line>,
     new: Vec<Line>,
     gutter: f32,
+    /// Syntax issues of the file on disk (right side), by 1-based line.
+    pub issues: Vec<Issue>,
+    issue_at: HashMap<usize, String>,
 }
 
 fn prepare(diff: FileDiff, path: &str) -> Prepared {
@@ -184,6 +205,15 @@ fn prepare(diff: FileDiff, path: &str) -> Prepared {
         new: run(new),
         gutter: 22. + digits * 8.,
         diff,
+        issues: Vec::new(),
+        issue_at: HashMap::new(),
+    }
+}
+
+impl Prepared {
+    fn set_issues(&mut self, issues: Vec<Issue>) {
+        self.issue_at = issues.iter().map(|i| (i.line, i.message.clone())).collect();
+        self.issues = issues;
     }
 }
 
@@ -233,6 +263,11 @@ pub struct DiffPane {
     /// Line to open in the editor once the next reload finishes (after "insert line").
     pending_edit: Option<usize>,
     menu: Option<(Point<Pixels>, Vec<(String, PaneAct, bool)>)>,
+    /// Syntax issue shown in the header (cycled by clicking it).
+    issue_cur: usize,
+    /// Line to scroll to once the next load finishes.
+    pending_line: Option<usize>,
+    issue_seen: bool,
     _subs: Vec<Subscription>,
 }
 
@@ -285,6 +320,9 @@ impl DiffPane {
             edit: None,
             pending_edit: None,
             menu: None,
+            issue_cur: 0,
+            pending_line: None,
+            issue_seen: false,
             _subs: subs,
         }
     }
@@ -339,7 +377,17 @@ impl DiffPane {
                             repo.diff_revs(from, to.as_deref(), path, ignore_ws)
                         }
                     };
-                    text.map(|t| prepare(diff::parse(&t), source.path()))
+                    text.map(|t| {
+                        let mut p = prepare(diff::parse(&t), source.path());
+                        if let Some(base) = source.syntax_base() {
+                            if let Some((issues, _)) =
+                                syntax_check::check_file(&repo, source.path(), base)
+                            {
+                                p.set_issues(issues);
+                            }
+                        }
+                        p
+                    })
                 })
                 .await;
             this.update(cx, |this, cx| {
@@ -363,6 +411,25 @@ impl DiffPane {
                 }
                 if let Some(line) = this.pending_edit.take() {
                     this.start_edit(line, cx);
+                }
+                if this
+                    .data
+                    .as_ref()
+                    .is_none_or(|d| this.issue_cur >= d.issues.len())
+                {
+                    this.issue_cur = 0;
+                    this.issue_seen = false;
+                }
+                if let Some(line) = this.pending_line.take() {
+                    if let Some(i) = this
+                        .data
+                        .as_ref()
+                        .and_then(|d| d.issues.iter().position(|x| x.line == line))
+                    {
+                        this.issue_cur = i;
+                        this.issue_seen = true;
+                    }
+                    this.reveal_line(line);
                 }
                 cx.notify();
             })
@@ -434,6 +501,65 @@ impl DiffPane {
         if let Some(m) = self.matches.get(self.current) {
             self.scroll.scroll_to_item(m.row, ScrollStrategy::Center);
         }
+    }
+
+    /// Row showing a line of the right side (the file on disk).
+    fn row_of_line(&self, line: usize) -> Option<usize> {
+        let data = self.data.as_ref()?;
+        if self.unified {
+            data.diff
+                .unified
+                .iter()
+                .position(|r| r.new_no == Some(line) && r.kind != LineKind::Removed)
+        } else {
+            data.diff
+                .split
+                .iter()
+                .position(|r| r.right.no == Some(line))
+        }
+    }
+
+    fn reveal_line(&self, line: usize) {
+        if let Some(row) = self.row_of_line(line) {
+            self.scroll.scroll_to_item(row, ScrollStrategy::Center);
+        }
+    }
+
+    /// Scrolls to a line of the right side now, or once the diff has loaded.
+    pub fn show_line(&mut self, line: usize, cx: &mut Context<Self>) {
+        if self.loading || self.data.is_none() {
+            self.pending_line = Some(line);
+        } else {
+            if let Some(i) = self
+                .data
+                .as_ref()
+                .and_then(|d| d.issues.iter().position(|x| x.line == line))
+            {
+                self.issue_cur = i;
+                self.issue_seen = true;
+            }
+            self.reveal_line(line);
+        }
+        cx.notify();
+    }
+
+    fn step_issue(&mut self, cx: &mut Context<Self>) {
+        let Some(n) = self
+            .data
+            .as_ref()
+            .map(|d| d.issues.len())
+            .filter(|n| *n > 0)
+        else {
+            return;
+        };
+        // The first click goes to the issue shown, later ones to the next.
+        if self.issue_seen {
+            self.issue_cur = (self.issue_cur + 1) % n;
+        }
+        self.issue_seen = true;
+        let line = self.data.as_ref().unwrap().issues[self.issue_cur % n].line;
+        self.reveal_line(line);
+        cx.notify();
     }
 
     fn step(&mut self, delta: i32, cx: &mut Context<Self>) {
@@ -605,6 +731,36 @@ impl DiffPane {
         };
         let unified = self.unified;
         let ignore_ws = self.ignore_ws;
+        let issue_chip = self.data.as_ref().filter(|d| !d.issues.is_empty()).map(|d| {
+            let n = d.issues.len();
+            let cur = &d.issues[self.issue_cur % n];
+            let label = if n == 1 {
+                format!("Line {}: {}", cur.line, cur.message)
+            } else {
+                format!("{n} syntax errors · line {}: {}", cur.line, cur.message)
+            };
+            div()
+                .id("dp-issues")
+                .flex()
+                .flex_shrink()
+                .min_w_0()
+                .items_center()
+                .gap(px(6.))
+                .h(px(26.))
+                .px(px(8.))
+                .rounded(px(5.))
+                .bg(theme::red().opacity(0.14))
+                .border_1()
+                .border_color(theme::red().opacity(0.5))
+                .text_color(theme::red())
+                .text_size(px(12.))
+                .cursor_pointer()
+                .hover(|s| s.bg(theme::red().opacity(0.22)))
+                .tooltip(ui::tooltip("Possible syntax error in the file on disk. Click to go to it (again for the next one)."))
+                .child(ui::icon("icons/warning.svg", 12., theme::red()))
+                .child(div().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(label))
+                .on_click(cx.listener(|this, _, _, cx| this.step_issue(cx)))
+        });
         div()
             .flex()
             .flex_none()
@@ -646,6 +802,7 @@ impl DiffPane {
                         )
                     }),
             )
+            .children(issue_chip)
             .child(
                 div()
                     .flex()
@@ -1004,10 +1161,15 @@ impl DiffPane {
                     cx: &mut Context<Self>|
          -> AnyElement {
             let bg = line_bg(s.kind);
+            let issue = if sidx == 1 {
+                s.no.and_then(|n| data.issue_at.get(&n).cloned())
+            } else {
+                None
+            };
             let (text, spans) = s.no.and_then(|n| lines.get(n)).cloned().unwrap_or_default();
             let styled = this.text_cell(text, &spans, this.marks_for(i, sidx));
             let content = if sidx == 1 {
-                this.editor_or_text(s.no, styled, window, cx)
+                with_issue(this.editor_or_text(s.no, styled, window, cx), issue.clone())
             } else {
                 div()
                     .flex_1()
@@ -1027,11 +1189,16 @@ impl DiffPane {
                 .child(
                     div()
                         .w(px(gutter))
+                        .h_full()
                         .flex_none()
                         .pr(px(14.))
                         .flex()
+                        .items_center()
                         .justify_end()
                         .text_color(theme::text_faint())
+                        .when(issue.is_some(), |d| {
+                            d.bg(theme::red().opacity(0.25)).text_color(theme::red())
+                        })
                         .child(s.no.map(|n| n.to_string()).unwrap_or_default()),
                 )
                 .child(content)
@@ -1090,6 +1257,10 @@ impl DiffPane {
             _ => Default::default(),
         };
         let styled = self.text_cell(text, &spans, self.marks_for(i, 0));
+        let issue = r
+            .new_no
+            .filter(|_| r.kind != LineKind::Removed)
+            .and_then(|n| data.issue_at.get(&n).cloned());
         let content = if r.kind == LineKind::Hunk {
             div()
                 .flex_1()
@@ -1097,10 +1268,15 @@ impl DiffPane {
                 .child(r.text.clone())
                 .into_any_element()
         } else {
-            self.editor_or_text(r.new_no, styled, window, cx)
+            with_issue(
+                self.editor_or_text(r.new_no, styled, window, cx),
+                issue.clone(),
+            )
         };
         let num = |n: Option<usize>| {
             div()
+                .h_full()
+                .items_center()
                 .w(px(gutter - 10.))
                 .flex_none()
                 .flex()
@@ -1117,7 +1293,9 @@ impl DiffPane {
             .items_center()
             .when_some(bg, |d, c| d.bg(c))
             .child(num(r.old_no))
-            .child(num(r.new_no))
+            .child(num(r.new_no).when(issue.is_some(), |d| {
+                d.bg(theme::red().opacity(0.25)).text_color(theme::red())
+            }))
             .child(
                 div()
                     .w(px(20.))
@@ -1194,6 +1372,34 @@ fn row_text_unified(data: &Prepared, r: &diff::UnifiedRow) -> SharedString {
         (_, _, Some(n)) => data.new.get(n).map(|l| l.0.clone()).unwrap_or_default(),
         _ => SharedString::default(),
     }
+}
+
+/// A line's content followed by its syntax issue, if any (red, at the end).
+fn with_issue(content: AnyElement, issue: Option<String>) -> AnyElement {
+    let Some(msg) = issue else { return content };
+    div()
+        .flex()
+        .flex_1()
+        .min_w_0()
+        .items_center()
+        .gap(px(12.))
+        .child(div().flex().flex_1().min_w_0().child(content))
+        .child(
+            div()
+                .flex()
+                .flex_none()
+                .max_w(px(360.))
+                .items_center()
+                .gap(px(4.))
+                .pr(px(8.))
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .text_size(px(11.5))
+                .text_color(theme::red())
+                .child(ui::icon("icons/warning.svg", 11., theme::red()))
+                .child(msg),
+        )
+        .into_any_element()
 }
 
 fn line_bg(kind: LineKind) -> Option<gpui::Hsla> {
