@@ -10,6 +10,7 @@
 |---|---|
 | **Log** | Đồ thị nhánh (graph), lọc theo nhánh / tác giả / thời gian / đường dẫn, tìm theo nội dung hoặc hash. Click chuột phải vào commit để Cherry-Pick, Revert, Edit Message, Interactive Rebase từ đây, Checkout, tạo nhánh/tag, Reset (soft/mixed/hard). |
 | **Commit** | Danh sách file thay đổi có checkbox, diff side-by-side hoặc unified so với HEAD, bỏ qua khoảng trắng, Amend, Commit và Commit + Push, Rollback file. |
+| **Commit message** | Gợi ý khi gõ: loại commit (`feat:`, `fix:`, `refactor:`…) ở đầu dòng tiêu đề; **tên file / đường dẫn** của các file thay đổi (gõ `Auth` → `AuthController`, `AuthController.kt`); từ hay dùng trong lịch sử commit của repo; từ vựng commit/lập trình và **từ điển tiếng Anh** (~274 000 từ). `Tab` chèn gợi ý, `↑` `↓` rồi `Enter` để chọn, `Ctrl+Space` mở thêm **snippet**: danh sách file sẽ commit (mỗi dòng `- path`) hoặc tên file cách nhau bởi dấu phẩy. **Kiểm tra chính tả**: từ sai gạch dưới lượn sóng đỏ, chuột phải (hoặc `Ctrl+Space`) để xem từ đúng hoặc *Add to dictionary* (lưu ở `dictionary.txt` cạnh `settings.json`). Tên file, định danh `camelCase`/`snake_case` và đoạn trong dấu `` ` `` không bị đánh dấu. |
 | **Diff** | Tô màu cú pháp theo loại file (Java, Kotlin, C/C++, AIDL, Android.bp, Makefile, Python, Rust, Go, JS/TS, XML, JSON, YAML, Shell…). Tìm kiếm trong file (`Ctrl+F`, `F3` / `Shift+F3`). Rollback từng khối (nút ↺) hoặc từng dòng (chuột phải → *Rollback line*). Sửa trực tiếp: nhấp đúp vào dòng bên phải để sửa, `Enter` lưu, `Esc` hủy; chuột phải để chèn / xóa dòng. Nút ⧉ mở diff thành **cửa sổ riêng** có thể kéo giãn, đặt sang màn hình khác. |
 | **Terminal** | Terminal tích hợp ở cạnh dưới (`` Ctrl+` `` hoặc nút *Terminal* ở thanh trạng thái), mở sẵn tại thư mục repository: bash/`$SHELL` trên Linux, PowerShell trên Windows. Hỗ trợ màu 256/truecolor, chương trình toàn màn hình (vim, less, htop), cuộn lại 10 000 dòng, chọn bằng chuột, `Ctrl+Shift+C` / `Ctrl+Shift+V`, chuột phải để sao chép/dán. |
 | **Stash & Shelf** | Stash: apply / pop / drop / unstash as branch, reinstate index. Shelf: lưu thay đổi thành “commit tạm” (patch trong `.git/gitone/shelf`) độc lập với nhánh. |
@@ -32,6 +33,7 @@ Pull / Push / Fetch chạy nền, không khóa giao diện. Ô nhập văn bản
 <img src="docs/screenshots/conflicts.png" width="49%"> <img src="docs/screenshots/branches.png" width="49%">
 <img src="docs/screenshots/stash.png" width="49%"> <img src="docs/screenshots/merge.png" width="49%">
 <img src="docs/screenshots/settings.png" width="49%"> <img src="docs/screenshots/terminal.png" width="49%">
+<img src="docs/screenshots/completion.png" width="49%">
 </p>
 
 ## Tải về
@@ -92,6 +94,7 @@ File chạy nằm ở `target/release/gitone` (Linux) hoặc `target\release\git
 | `↑` `↓` | Di chuyển trong danh sách commit |
 | `Esc` | Đóng menu / hộp thoại |
 | `` Ctrl+` `` | Mở / ẩn terminal |
+| `Tab` / `Ctrl+Space` | Chèn gợi ý / mở gợi ý, snippet và sửa chính tả trong commit message |
 | `Ctrl+F`, `F3`, `Shift+F3` | Tìm trong diff, kết quả sau / trước |
 | Nhấp đúp dòng diff | Sửa dòng trực tiếp (`Enter` lưu, `Esc` hủy) |
 
@@ -105,6 +108,7 @@ src/
   graph.rs        phân làn cho đồ thị commit
   diff.rs         phân tích unified diff thành dòng side-by-side / unified
   highlight.rs    tô màu cú pháp theo loại file
+  completion.rs   gợi ý từ, snippet tên file và kiểm tra chính tả cho commit message
   text_file.rs    đọc/ghi file giữ nguyên kiểu xuống dòng, rollback và sửa từng dòng
   conflict.rs     mô hình xung đột 3 chiều (từ git merge-file --diff3)
   text_input.rs   ô nhập văn bản một/nhiều dòng có hỗ trợ IME
@@ -116,5 +120,7 @@ src/
 Interactive rebase hoạt động bằng cách đặt `GIT_SEQUENCE_EDITOR` trỏ lại chính file chạy GitOne ở chế độ `--sequence-editor`, chép todo đã soạn vào file của git. Cách này chạy được cả trên Windows (qua `sh` đi kèm Git for Windows) lẫn Linux.
 
 ## Giấy phép
+
+Từ điển tiếng Anh (`assets/dict/en.txt`) lấy từ gói [word-list](https://github.com/sindresorhus/word-list) (MIT, xem `assets/dict/LICENSE-word-list.txt`), lưu dạng nén tiền tố.
 
 Mã nguồn: MIT. Font nhúng Inter và JetBrains Mono theo SIL Open Font License 1.1 (xem `assets/fonts/`).

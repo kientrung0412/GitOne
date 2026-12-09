@@ -896,7 +896,11 @@ impl Workspace {
             }
         }
         self.commit_checked.retain(|p| current.contains(p));
+        let paths_changed = current != self.known_paths;
         self.known_paths = current;
+        if paths_changed || log_changed {
+            self.refresh_completer(cx);
+        }
         if self.commit_file.as_ref().map_or(true, |p| !self.known_paths.contains(p)) {
             self.commit_file = self.snap.status.first().map(|f| f.path.clone());
         }
@@ -1058,6 +1062,19 @@ impl Workspace {
             .when(!vertical, |d| d.w(px(1.)).h_full())
             .when(vertical, |d| d.h(px(1.)).w_full())
             .child(hit)
+    }
+
+    // ---------------------------------------------------------- completion
+
+    /// Commit message completion: changed files plus words from recent commits.
+    fn refresh_completer(&mut self, cx: &mut Context<Self>) {
+        let paths: Vec<String> = self.snap.status.iter().take(5000).map(|f| f.path.clone()).collect();
+        let subjects: Vec<&str> = self.snap.commits.iter().take(3000).map(|c| c.subject.as_str()).collect();
+        let completer = Arc::new(crate::completion::Completer::new(&paths, &subjects));
+        for input in [self.commit_msg.clone(), self.merge_msg.clone()] {
+            let c = completer.clone();
+            input.update(cx, |i, cx| i.set_completer(c, cx));
+        }
     }
 
     // ---------------------------------------------------------- terminal

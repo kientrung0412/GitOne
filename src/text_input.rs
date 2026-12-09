@@ -2,9 +2,10 @@
 //! such as Unikey / ibus-bamboo), selection, clipboard and optional multiple lines.
 
 use std::ops::Range;
+use std::sync::Arc;
 
 use gpui::{
-    actions, div, fill, point, prelude::*, px, relative, size, App, Bounds, ClipboardItem,
+    actions, anchored, deferred, div, fill, point, prelude::*, px, relative, size, App, Bounds, ClipboardItem,
     Context, CursorStyle, ElementId, ElementInputHandler, Entity, EntityInputHandler,
     EventEmitter, FocusHandle, Focusable, GlobalElementId, KeyBinding, LayoutId, MouseButton,
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, PaintQuad, Pixels, Point, ShapedLine,
@@ -12,6 +13,7 @@ use gpui::{
 };
 use unicode_segmentation::*;
 
+use crate::completion::{self, Completer, Item, Kind};
 use crate::theme;
 
 actions!(
@@ -40,6 +42,8 @@ actions!(
         Enter,
         Submit,
         Cancel,
+        AcceptCompletion,
+        ShowCompletions,
     ]
 );
 
@@ -71,6 +75,8 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("enter", Enter, ctx),
         KeyBinding::new("ctrl-enter", Submit, ctx),
         KeyBinding::new("escape", Cancel, ctx),
+        KeyBinding::new("tab", AcceptCompletion, ctx),
+        KeyBinding::new("ctrl-space", ShowCompletions, ctx),
         // macOS style bindings, harmless elsewhere.
         KeyBinding::new("cmd-a", SelectAll, ctx),
         KeyBinding::new("cmd-v", Paste, ctx),
@@ -104,7 +110,25 @@ pub struct TextInput {
     last_line_height: Pixels,
     is_selecting: bool,
     goal_x: Option<Pixels>,
+    /// Word completion and spell checking (commit messages).
+    completer: Option<Arc<Completer>>,
+    /// Paths offered by the "list of files" snippet.
+    snippet_files: Vec<String>,
+    popup: Option<Popup>,
+    misspelled: Vec<Range<usize>>,
 }
+
+struct Popup {
+    items: Vec<Item>,
+    sel: usize,
+    /// Text replaced when an item is accepted.
+    range: Range<usize>,
+    /// Opened with Ctrl+Space / right click, or navigated with the arrows:
+    /// only then does Enter accept (otherwise it starts a new line).
+    explicit: bool,
+}
+
+const POPUP_MAX: usize = 12;
 
 impl EventEmitter<InputEvent> for TextInput {}
 
@@ -127,6 +151,10 @@ impl TextInput {
             last_line_height: px(18.),
             is_selecting: false,
             goal_x: None,
+            completer: None,
+            snippet_files: Vec::new(),
+            popup: None,
+            misspelled: Vec::new(),
         }
     }
 
@@ -169,8 +197,154 @@ impl TextInput {
         self.selected_range = end..end;
         self.selection_reversed = false;
         self.marked_range = None;
+        self.popup = None;
+        self.recheck_spelling();
         cx.emit(InputEvent::Changed);
         cx.notify();
+    }
+
+    /// Turns on completion and spell checking with the given word sources.
+    pub fn set_completer(&mut self, completer: Arc<Completer>, cx: &mut Context<Self>) {
+        self.completer = Some(completer);
+        self.recheck_spelling();
+        cx.notify();
+    }
+
+    pub fn set_snippet_files(&mut self, files: Vec<String>) {
+        self.snippet_files = files;
+    }
+
+    fn recheck_spelling(&mut self) {
+        self.misspelled = match &self.completer {
+            Some(c) => c.misspelled(&self.content),
+            None => Vec::new(),
+        };
+    }
+
+    /// The word ending at the cursor (letters, digits and `_ - . / '`).
+    fn word_before_cursor(&self) -> Range<usize> {
+        let end = self.cursor_offset();
+        let start = self.content[..end]
+            .char_indices()
+            .rev()
+            .take_while(|(_, c)| c.is_alphanumeric() || matches!(c, '_' | '-' | '.' | '/' | '\''))
+            .last()
+            .map(|(i, _)| i)
+            .unwrap_or(end);
+        // A word never starts with punctuation.
+        let lead = self.content[start..end].len() - self.content[start..end].trim_start_matches(['.', '-', '\'', '/']).len();
+        start + lead..end
+    }
+
+    fn subject_start(&self, at: usize) -> bool {
+        !self.content[..at].contains('\n') && self.content[..at].trim().is_empty()
+    }
+
+    /// Recomputes the suggestion list. `force` (Ctrl+Space) also shows
+    /// snippets for an empty word and corrections for a misspelled one.
+    fn update_popup(&mut self, force: bool, cx: &mut Context<Self>) {
+        let Some(c) = self.completer.clone() else { return };
+        if !self.selected_range.is_empty() || self.marked_range.is_some() {
+            self.popup = None;
+            return;
+        }
+        let range = self.word_before_cursor();
+        let prefix = &self.content[range.clone()];
+        let subject = self.subject_start(range.start);
+        let mut items = Vec::new();
+        let mut replace = range.clone();
+        if prefix.is_empty() {
+            if force {
+                items = c.snippets(subject, &self.snippet_files);
+            }
+        } else {
+            if force {
+                // The whole word under the cursor, if it is misspelled.
+                let word_end = range.end
+                    + self.content[range.end..]
+                        .find(|ch: char| !(ch.is_alphanumeric() || ch == '\''))
+                        .unwrap_or(self.content.len() - range.end);
+                if let Some(bad) = self.misspelled.iter().find(|r| r.start <= range.start && r.end >= range.start).cloned() {
+                    let bad = bad.start..bad.end.max(word_end);
+                    items = self.spelling_items(&c, &self.content[bad.clone()]);
+                    replace = bad;
+                }
+            }
+            if items.is_empty() && (force || prefix.chars().count() >= 2) {
+                items = c.suggest(prefix, subject, POPUP_MAX);
+            }
+        }
+        self.popup = (!items.is_empty()).then_some(Popup { items, sel: 0, range: replace, explicit: force });
+        cx.notify();
+    }
+
+    fn spelling_items(&self, c: &Completer, word: &str) -> Vec<Item> {
+        let mut items: Vec<Item> = c
+            .corrections(word, 6)
+            .into_iter()
+            .map(|w| Item { label: w.clone(), insert: w, kind: Kind::Spelling, detail: None })
+            .collect();
+        items.push(Item {
+            label: format!("Add “{word}” to dictionary"),
+            insert: word.to_string(),
+            kind: Kind::Learn,
+            detail: None,
+        });
+        items
+    }
+
+    /// Opens corrections for the misspelled word at `idx` (right click).
+    fn spelling_popup_at(&mut self, idx: usize, cx: &mut Context<Self>) -> bool {
+        let Some(c) = self.completer.clone() else { return false };
+        let Some(bad) = self.misspelled.iter().find(|r| r.start <= idx && idx <= r.end).cloned() else { return false };
+        let items = self.spelling_items(&c, &self.content[bad.clone()]);
+        self.selected_range = bad.end..bad.end;
+        self.selection_reversed = false;
+        self.popup = Some(Popup { items, sel: 0, range: bad, explicit: true });
+        cx.notify();
+        true
+    }
+
+    fn accept(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(p) = self.popup.take() else { return };
+        let Some(item) = p.items.get(index).cloned() else { return };
+        if item.kind == Kind::Learn {
+            completion::learn(&item.insert);
+            self.recheck_spelling();
+            cx.notify();
+            return;
+        }
+        let r = p.range.start.min(self.content.len())..p.range.end.min(self.content.len());
+        self.selected_range = r;
+        self.replace_text_in_range(None, &item.insert, window, cx);
+        self.popup = None;
+    }
+
+    fn accept_completion(&mut self, _: &AcceptCompletion, window: &mut Window, cx: &mut Context<Self>) {
+        match &self.popup {
+            Some(p) => {
+                let sel = p.sel;
+                self.accept(sel, window, cx);
+            }
+            None => cx.propagate(),
+        }
+    }
+
+    fn show_completions(&mut self, _: &ShowCompletions, _: &mut Window, cx: &mut Context<Self>) {
+        if self.completer.is_none() {
+            cx.propagate();
+            return;
+        }
+        self.update_popup(true, cx);
+    }
+
+    fn move_popup(&mut self, delta: i32, cx: &mut Context<Self>) -> bool {
+        let Some(p) = self.popup.as_mut() else { return false };
+        let n = p.items.len() as i32;
+        p.sel = ((p.sel as i32 + delta).rem_euclid(n)) as usize;
+        p.explicit = true;
+        cx.notify();
+        true
     }
 
     pub fn select_all_text(&mut self, cx: &mut Context<Self>) {
@@ -198,6 +372,9 @@ impl TextInput {
     }
 
     fn up(&mut self, _: &Up, _: &mut Window, cx: &mut Context<Self>) {
+        if self.move_popup(-1, cx) {
+            return;
+        }
         let t = self.vertical_target(-1);
         let goal = self.goal_x;
         self.move_to(t, cx);
@@ -205,6 +382,9 @@ impl TextInput {
     }
 
     fn down(&mut self, _: &Down, _: &mut Window, cx: &mut Context<Self>) {
+        if self.move_popup(1, cx) {
+            return;
+        }
         let t = self.vertical_target(1);
         let goal = self.goal_x;
         self.move_to(t, cx);
@@ -281,7 +461,11 @@ impl TextInput {
         if self.selected_range.is_empty() {
             self.select_to(self.previous_boundary(self.cursor_offset()), cx)
         }
-        self.replace_text_in_range(None, "", window, cx)
+        let had_popup = self.popup.is_some();
+        self.replace_text_in_range(None, "", window, cx);
+        if had_popup {
+            self.update_popup(false, cx);
+        }
     }
 
     fn delete(&mut self, _: &Delete, window: &mut Window, cx: &mut Context<Self>) {
@@ -292,6 +476,14 @@ impl TextInput {
     }
 
     fn enter(&mut self, _: &Enter, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(p) = &self.popup {
+            if p.explicit {
+                let sel = p.sel;
+                self.accept(sel, window, cx);
+                return;
+            }
+            self.popup = None;
+        }
         if self.multiline {
             self.replace_text_in_range(None, "\n", window, cx);
         } else {
@@ -304,6 +496,10 @@ impl TextInput {
     }
 
     fn cancel(&mut self, _: &Cancel, _: &mut Window, cx: &mut Context<Self>) {
+        if self.popup.take().is_some() {
+            cx.notify();
+            return;
+        }
         cx.emit(InputEvent::Cancel);
     }
 
@@ -372,6 +568,7 @@ impl TextInput {
     // ------------------------------------------------------------ helpers
 
     fn move_to(&mut self, offset: usize, cx: &mut Context<Self>) {
+        self.popup = None;
         self.selected_range = offset..offset;
         self.selection_reversed = false;
         self.goal_x = None;
@@ -387,6 +584,7 @@ impl TextInput {
     }
 
     fn select_to(&mut self, offset: usize, cx: &mut Context<Self>) {
+        self.popup = None;
         if self.selection_reversed {
             self.selected_range.start = offset
         } else {
@@ -585,6 +783,17 @@ impl EntityInputHandler for TextInput {
         self.selection_reversed = false;
         self.marked_range.take();
         self.goal_x = None;
+        self.recheck_spelling();
+        if self.completer.is_some() {
+            let typed_word = !new_text.is_empty()
+                && new_text.chars().count() <= 2
+                && new_text.chars().all(|c| c.is_alphanumeric() || matches!(c, '_' | '-' | '.' | '/'));
+            if typed_word {
+                self.update_popup(false, cx);
+            } else {
+                self.popup = None;
+            }
+        }
         cx.emit(InputEvent::Changed);
         cx.notify();
     }
@@ -621,6 +830,7 @@ impl EntityInputHandler for TextInput {
             })
             .unwrap_or_else(|| range.start + new_text.len()..range.start + new_text.len());
         self.selection_reversed = false;
+        self.recheck_spelling();
         cx.emit(InputEvent::Changed);
         cx.notify();
     }
@@ -742,29 +952,38 @@ impl Element for TextElement {
                     underline: None,
                     strikethrough: None,
                 };
-                let runs = match &marked {
-                    Some(m) if m.start < r.end && m.end > r.start => {
+                // Underlines: IME composition (solid) and misspellings (wavy red).
+                // The word being typed at the cursor is not flagged yet.
+                let mut marks: Vec<(Range<usize>, UnderlineStyle)> = Vec::new();
+                for m in input.misspelled.iter() {
+                    if m.end == cursor && selected.is_empty() {
+                        continue;
+                    }
+                    if m.start >= r.start && m.end <= r.end {
+                        marks.push((m.start - r.start..m.end - r.start, UnderlineStyle { color: Some(theme::red()), thickness: px(1.), wavy: true }));
+                    }
+                }
+                if let Some(m) = &marked {
+                    if m.start < r.end && m.end > r.start {
                         let ms = m.start.max(r.start) - r.start;
                         let me = m.end.min(r.end) - r.start;
-                        vec![
-                            TextRun { len: ms, ..base.clone() },
-                            TextRun {
-                                len: me - ms,
-                                underline: Some(UnderlineStyle {
-                                    color: Some(base.color),
-                                    thickness: px(1.0),
-                                    wavy: false,
-                                }),
-                                ..base.clone()
-                            },
-                            TextRun { len: text.len() - me, ..base },
-                        ]
-                        .into_iter()
-                        .filter(|r| r.len > 0)
-                        .collect()
+                        marks.retain(|(x, _)| x.end <= ms || x.start >= me);
+                        marks.push((ms..me, UnderlineStyle { color: Some(base.color), thickness: px(1.), wavy: false }));
                     }
-                    _ => vec![base],
-                };
+                }
+                marks.sort_by_key(|(x, _)| x.start);
+                let mut runs = Vec::new();
+                let mut at = 0;
+                for (x, u) in marks {
+                    if x.start > at {
+                        runs.push(TextRun { len: x.start - at, ..base.clone() });
+                    }
+                    runs.push(TextRun { len: x.end - x.start, underline: Some(u), ..base.clone() });
+                    at = x.end;
+                }
+                if at < text.len() || runs.is_empty() {
+                    runs.push(TextRun { len: text.len() - at, ..base });
+                }
                 let line = window
                     .text_system()
                     .shape_line(SharedString::from(text.to_string()), font_size, &runs, None);
@@ -848,6 +1067,10 @@ impl Element for TextElement {
 impl Render for TextInput {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let focused = self.focus_handle.is_focused(window);
+        if !focused {
+            self.popup = None;
+        }
+        let popup = self.render_popup(cx);
         let mut frame = div()
             .id("text-input-frame")
             .w_full()
@@ -896,11 +1119,115 @@ impl Render for TextInput {
             .on_action(cx.listener(Self::submit))
             .on_action(cx.listener(Self::cancel))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
+            .on_mouse_down(MouseButton::Right, cx.listener(|this, ev: &MouseDownEvent, window, cx| {
+                window.focus(&this.focus_handle);
+                let idx = this.index_for_mouse_position(ev.position);
+                if this.spelling_popup_at(idx, cx) {
+                    cx.stop_propagation();
+                }
+            }))
+            .on_action(cx.listener(Self::accept_completion))
+            .on_action(cx.listener(Self::show_completions))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_move(cx.listener(Self::on_mouse_move))
             .text_color(theme::text())
             .child(frame.child(TextElement { input: cx.entity() }))
+            .children(popup)
+    }
+}
+
+impl TextInput {
+    fn render_popup(&mut self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+        let p = self.popup.as_ref()?;
+        let bounds = self.last_bounds?;
+        let start = p.range.start.min(self.content.len());
+        let row = self.line_index_of(start);
+        let x = if self.content.is_empty() { px(0.) } else { self.x_for_offset(start) };
+        let pos = point(bounds.left() + x - px(6.), bounds.top() + self.last_line_height * (row as f32 + 1.) + px(4.));
+        let sel = p.sel;
+        let typed = self.content[start..self.cursor_offset().max(start).min(self.content.len())].chars().count();
+        let rows = p.items.iter().enumerate().map(|(i, item)| {
+            let active = i == sel;
+            let kind_color = match item.kind {
+                Kind::Type => theme::purple(),
+                Kind::File | Kind::Path => theme::blue(),
+                Kind::Snippet => theme::yellow(),
+                Kind::History => theme::green(),
+                Kind::Spelling | Kind::Learn => theme::orange(),
+                Kind::Common | Kind::Word => theme::text_faint(),
+            };
+            // Bold the part that matches what was typed.
+            let label = item.label.clone();
+            let split = if matches!(item.kind, Kind::Spelling | Kind::Learn | Kind::Snippet) {
+                0
+            } else {
+                label.char_indices().nth(typed).map(|(b, _)| b).unwrap_or(label.len())
+            };
+            let (head, tail) = label.split_at(split);
+            div()
+                .id(("completion", i))
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .h(px(22.))
+                .px(px(8.))
+                .rounded(px(3.))
+                .cursor_pointer()
+                .when(active, |d| d.bg(theme::selected()))
+                .when(!active, |d| d.hover(|s| s.bg(theme::hover())))
+                .child(div().w(px(6.)).h(px(6.)).rounded(px(3.)).flex_none().bg(kind_color))
+                .child(
+                    div()
+                        .flex()
+                        .min_w_0()
+                        .whitespace_nowrap()
+                        .overflow_hidden()
+                        .text_color(theme::text())
+                        .child(div().font_weight(gpui::FontWeight::BOLD).text_color(theme::white()).child(head.to_string()))
+                        .child(tail.to_string()),
+                )
+                .child(div().flex_1())
+                .when_some(item.detail.clone(), |d, t| {
+                    d.child(div().max_w(px(260.)).overflow_hidden().whitespace_nowrap().text_ellipsis().text_color(theme::text_faint()).child(t))
+                })
+                .when(!item.kind.label().is_empty(), |d| d.child(div().flex_none().text_color(theme::text_faint()).child(item.kind.label())))
+                .on_mouse_down(MouseButton::Left, cx.listener(move |this, _, window, cx| {
+                    cx.stop_propagation();
+                    this.accept(i, window, cx);
+                }))
+        });
+        Some(deferred(
+            anchored().position(pos).snap_to_window_with_margin(px(8.)).child(
+                div()
+                    .id("completion-popup")
+                    .occlude()
+                    .min_w(px(280.))
+                    .max_w(px(620.))
+                    .max_h(px(22. * POPUP_MAX as f32 + 30.))
+                    .overflow_y_scroll()
+                    .p(px(3.))
+                    .bg(theme::panel())
+                    .border_1()
+                    .border_color(theme::border_strong())
+                    .rounded(px(6.))
+                    .shadow_lg()
+                    .font_family(theme::MONO_FONT)
+                    .text_size(px(12.5))
+                    .children(rows)
+                    .child(
+                        div()
+                            .px(px(8.))
+                            .pt(px(3.))
+                            .border_t_1()
+                            .border_color(theme::border())
+                            .text_size(px(11.))
+                            .text_color(theme::text_faint())
+                            .child("Tab insert · ↑↓ then Enter · Esc close · Ctrl+Space more"),
+                    ),
+            ),
+        )
+        .with_priority(2))
     }
 }
 

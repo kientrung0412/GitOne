@@ -94,6 +94,10 @@ impl Workspace {
         let untracked: Vec<ChangedFile> = self.snap.status.iter().filter(|f| f.status == FileStatus::Untracked).cloned().collect();
         let total = self.snap.status.len();
         let selected_n = self.snap.status.iter().filter(|f| self.commit_checked.contains(&f.path)).count();
+        // The "list of files" snippet offers the files that will be committed.
+        let checked: Vec<String> =
+            self.snap.status.iter().filter(|f| self.commit_checked.contains(&f.path)).take(200).map(|f| f.path.clone()).collect();
+        self.commit_msg.update(cx, |i, _| i.set_snippet_files(checked));
         let changes_open = !self.collapsed.contains("changes");
         let unver_open = !self.collapsed.contains("unversioned");
 

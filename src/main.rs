@@ -2,6 +2,7 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod app;
+mod completion;
 mod conflict;
 mod diff;
 mod git;
@@ -57,6 +58,7 @@ fn main() {
         app::bind_keys(cx);
         views::diff_pane::bind_keys(cx);
         views::terminal::bind_keys(cx);
+        completion::preload();
 
         let bounds = Bounds::centered(None, size(px(1440.), px(900.)), cx);
         let window = cx
