@@ -139,6 +139,10 @@ pub struct StatusOpts {
     pub group_untracked: bool,
     /// Grouped folders to list file by file anyway.
     pub expanded: Vec<String>,
+    /// Let `git status` update the index (refreshed stat data, fsmonitor token,
+    /// untracked cache). Background reads normally leave it untouched so they
+    /// never hold `index.lock` while the user runs git.
+    pub write_index: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -779,7 +783,11 @@ impl Repo {
         } else {
             "-uall"
         };
-        let text = self.run(["status", "--porcelain=v1", "-z", mode])?;
+        let locks = if opts.write_index { "1" } else { "0" };
+        let text = self.run_env(
+            ["status", "--porcelain=v1", "-z", mode],
+            &[("GIT_OPTIONAL_LOCKS", locks.to_string())],
+        )?;
         let mut out = Vec::new();
         let mut parts = text.split('\0');
         while let Some(entry) = parts.next() {
@@ -897,13 +905,34 @@ impl Repo {
     /// Turns one of the speed-up settings on or off for this repository.
     pub fn set_perf(&self, key: &str, on: bool) -> Result<String> {
         match key {
-            "core.fsmonitor" => {
+            "core.fsmonitor" if self.fsmonitor_supported() => {
                 self.run([
                     "config",
                     "core.fsmonitor",
                     if on { "true" } else { "false" },
                 ])?;
                 let _ = self.run_raw(["fsmonitor--daemon", if on { "start" } else { "stop" }]);
+            }
+            // No built-in monitor (Linux): GitOne answers git's hook from Watchman.
+            "core.fsmonitor" => {
+                if on {
+                    if crate::fsmonitor::watchman_version().is_none() {
+                        bail!("Watchman is not installed (e.g. sudo apt install watchman)");
+                    }
+                    let hook = crate::fsmonitor::hook_command()
+                        .ok_or_else(|| anyhow!("cannot find the GitOne executable"))?;
+                    crate::fsmonitor::watch(&self.root).map_err(|e| anyhow!("watchman: {e}"))?;
+                    self.run(["config", "core.fsmonitor", &hook])?;
+                    // Prime the index with a first token (git scans once).
+                    let _ = self.run_with(
+                        ["status", "--porcelain", "-uno"],
+                        &[("GIT_OPTIONAL_LOCKS", "1".into())],
+                    );
+                } else {
+                    let _ = self.run_raw(["config", "--unset", "core.fsmonitor"]);
+                    let _ = self.run_raw(["update-index", "--no-fsmonitor"]);
+                    crate::fsmonitor::unwatch(&self.root);
+                }
             }
             "core.untrackedCache" => {
                 self.run([
@@ -939,6 +968,43 @@ impl Repo {
             _ => bail!("unknown setting {key}"),
         }
         Ok(String::new())
+    }
+
+    /// Points a GitOne fsmonitor hook whose executable is gone (GitOne moved
+    /// or was updated to another path) at this executable. Returns whether it did.
+    pub fn repair_fsmonitor_hook(&self) -> bool {
+        let value = self
+            .run(["config", "--local", "--get", "core.fsmonitor"])
+            .unwrap_or_default();
+        if crate::fsmonitor::mode(Some(value.trim()))
+            != (crate::fsmonitor::Mode::GitOne { exe_exists: false })
+        {
+            return false;
+        }
+        match crate::fsmonitor::hook_command() {
+            Some(hook) => self.run(["config", "core.fsmonitor", &hook]).is_ok(),
+            None => false,
+        }
+    }
+
+    /// Whether a speed-up that lives in the index (fsmonitor token, untracked
+    /// cache) is on: then `git status` should write the index now and then.
+    pub fn index_speedups(&self) -> bool {
+        self.run_raw([
+            "config",
+            "--get-regexp",
+            r"^(core\.fsmonitor|core\.untrackedcache|feature\.manyfiles)$",
+        ])
+        .map(|o| {
+            o.stdout.lines().any(|l| {
+                let v = l
+                    .split_once(' ')
+                    .map(|x| x.1.trim().to_lowercase())
+                    .unwrap_or_default();
+                !v.is_empty() && v != "false" && v != "no" && v != "off" && v != "0"
+            })
+        })
+        .unwrap_or(false)
     }
 
     /// Size of the index file: a cheap measure of how many files the repository tracks.

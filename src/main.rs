@@ -5,6 +5,7 @@ mod app;
 mod completion;
 mod conflict;
 mod diff;
+mod fsmonitor;
 mod git;
 mod graph;
 mod highlight;
@@ -40,6 +41,11 @@ fn main() {
             }
         };
         std::process::exit(code);
+    }
+    // git's fsmonitor hook (core.fsmonitor = '<gitone>' --fsmonitor-watchman):
+    // answers from Watchman which files changed, without opening a window.
+    if args.len() >= 2 && args[1] == fsmonitor::HOOK_FLAG {
+        std::process::exit(fsmonitor::hook_main(&args[2..]));
     }
     // Syntax check from the command line (scripts, pre-commit hooks):
     // prints `path:line:col: message`, exits with 1 when something is wrong.

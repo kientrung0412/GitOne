@@ -92,6 +92,8 @@ pub struct GitConfigState {
     pub objects: u64,
     pub index_size: u64,
     pub fsmonitor_supported: bool,
+    /// Watchman version, when installed.
+    pub watchman: Option<String>,
     /// `git status` time with untracked files listed by file and by folder.
     pub status_ms: Option<(Option<u128>, Option<u128>)>,
     pub measuring: bool,
@@ -157,6 +159,7 @@ impl Workspace {
                 objects: 0,
                 index_size: 0,
                 fsmonitor_supported: false,
+                watchman: None,
                 status_ms: None,
                 measuring: false,
             });
@@ -180,6 +183,11 @@ impl Workspace {
         st.objects = repo.object_count();
         st.index_size = repo.index_size();
         st.fsmonitor_supported = repo.fsmonitor_supported();
+        st.watchman = if st.fsmonitor_supported {
+            None
+        } else {
+            crate::fsmonitor::watchman_version()
+        };
         cx.notify();
     }
 
@@ -621,16 +629,51 @@ impl Workspace {
                 b.opacity(0.5)
             }
         };
-        let fsm = on("core.fsmonitor");
-        perf = perf.child(row(
-            format!("File system monitor (core.fsmonitor): {}", if fsm { "on" } else { "off" }),
-            if st.fsmonitor_supported {
-                "A background daemon watches the working tree, so git status no longer scans every file. The biggest speed-up for huge trees."
+        // File system monitor: git's own daemon where it exists (Windows, macOS),
+        // otherwise Watchman through GitOne's hook (Linux).
+        let fsm_value = st
+            .local("core.fsmonitor")
+            .or_else(|| st.inherited("core.fsmonitor"));
+        let fsm_mode = crate::fsmonitor::mode(fsm_value);
+        let fsm_on = fsm_mode != crate::fsmonitor::Mode::Off;
+        let (title, desc, available): (String, String, bool) = match (&fsm_mode, st.fsmonitor_supported, &st.watchman) {
+            (crate::fsmonitor::Mode::GitOne { exe_exists: false }, _, _) => (
+                "File system monitor (Watchman): broken".into(),
+                "The hook points to a GitOne executable that no longer exists (moved or updated?). GitOne repairs it on the next refresh; meanwhile git falls back to scanning.".into(),
+                true,
+            ),
+            (crate::fsmonitor::Mode::OtherHook(h), _, _) => (
+                "File system monitor: custom hook".into(),
+                format!("core.fsmonitor runs {h}"),
+                true,
+            ),
+            (_, true, _) => (
+                format!("File system monitor (core.fsmonitor): {}", if fsm_on { "on" } else { "off" }),
+                "git's background daemon watches the working tree, so status no longer reads every file. The biggest speed-up for huge trees.".into(),
+                true,
+            ),
+            (_, false, Some(v)) => (
+                format!("File system monitor (Watchman {v}): {}", if fsm_on { "on" } else { "off" }),
+                "Watchman watches the working tree and GitOne answers git's fsmonitor hook from it, so status no longer reads every file. Pays off from about 100 000 files (AOSP); on small trees it costs a few ms per call.".into(),
+                true,
+            ),
+            (_, false, None) => (
+                "File system monitor: Watchman not found".into(),
+                "Install Watchman to enable it — sudo apt install watchman (Debian, Ubuntu), sudo dnf install watchman (Fedora), or see facebook.github.io/watchman — then press Check again.".into(),
+                false,
+            ),
+        };
+        let fsm_control =
+            if available {
+                toggle("perf-fsm", "core.fsmonitor", fsm_on, true, cx).into_any_element()
             } else {
-                "git's built-in monitor works on Windows and macOS (git 2.36 or newer); it is not available on this system."
-            },
-            toggle("perf-fsm", "core.fsmonitor", fsm, st.fsmonitor_supported || fsm, cx),
-        ));
+                ui::button("perf-fsm-check", "Check again", Btn::Default)
+                    .on_click(cx.listener(|this, _, w, cx| {
+                        this.dispatch_settings(SettingsAct::Reload, w, cx)
+                    }))
+                    .into_any_element()
+            };
+        perf = perf.child(row(title, desc, fsm_control));
         let mf = on("feature.manyFiles");
         let uc_set = st
             .local("core.untrackedCache")

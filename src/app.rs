@@ -394,8 +394,10 @@ fn load_snapshot(
     force_log: bool,
     view: UntrackedView,
     expanded: Vec<String>,
+    may_write_index: bool,
 ) -> (Snapshot, Option<LogPage>) {
     let mut s = Snapshot::default();
+    repo.repair_fsmonitor_hook();
     s.head_branch = repo.head_branch();
     s.head_hash = repo.head_hash();
     match repo.branches() {
@@ -424,6 +426,7 @@ fn load_snapshot(
         .status_with(&git::StatusOpts {
             group_untracked,
             expanded,
+            write_index: may_write_index && repo.index_speedups(),
         })
         .unwrap_or_default();
     let mut stashes = repo.stashes();
@@ -677,6 +680,9 @@ pub enum UntrackedView {
     Folders,
 }
 
+/// Seconds between refreshes that may update the index (see `StatusOpts::write_index`).
+const INDEX_WRITE_EVERY: u64 = 20;
+
 /// An index this large means hundreds of thousands of tracked files.
 pub const BIG_INDEX: u64 = 16 << 20;
 
@@ -778,6 +784,7 @@ pub struct Workspace {
     pub untracked_expanded: HashSet<String>,
     /// Text and fraction of the running git command's progress.
     pub busy_progress: Option<(String, Option<f32>)>,
+    last_index_write: Option<std::time::Instant>,
     pub commit_file: Option<String>,
     pub commit_pane: Entity<crate::views::diff_pane::DiffPane>,
     /// Splitter being dragged: (which, mouse start, value at start).
@@ -986,6 +993,7 @@ impl Workspace {
             syntax_running: false,
             untracked_expanded: HashSet::new(),
             busy_progress: None,
+            last_index_write: None,
             commit_file: None,
             commit_pane,
             dragging: None,
@@ -1113,14 +1121,29 @@ impl Workspace {
         let key = self.log_key.clone();
         let view = self.settings.untracked_view;
         let expanded: Vec<String> = self.untracked_expanded.iter().cloned().collect();
+        // Now and then let status save what fsmonitor / the untracked cache learnt.
+        let may_write_index = self
+            .last_index_write
+            .is_none_or(|t| t.elapsed() > std::time::Duration::from_secs(INDEX_WRITE_EVERY));
+        if may_write_index {
+            self.last_index_write = Some(std::time::Instant::now());
+        }
         self.loading = true;
         cx.notify();
         cx.spawn(async move |this, cx| {
             let (snap, page) = cx
                 .background_executor()
-                .spawn(
-                    async move { load_snapshot(&repo, &filter, &key, force_log, view, expanded) },
-                )
+                .spawn(async move {
+                    load_snapshot(
+                        &repo,
+                        &filter,
+                        &key,
+                        force_log,
+                        view,
+                        expanded,
+                        may_write_index,
+                    )
+                })
                 .await;
             this.update(cx, |this, cx| {
                 if this.load_generation != generation {

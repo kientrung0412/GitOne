@@ -389,7 +389,7 @@ pub fn label_icon(label: &str) -> Option<&'static str> {
         "Accept Yours" => "icons/arrow-left.svg",
         "Accept Theirs" => "icons/arrow-right.svg",
         "Copy" => "icons/copy.svg",
-        "Reload" => "icons/refresh.svg",
+        "Reload" | "Check again" => "icons/refresh.svg",
         "Save identity" => "icons/save.svg",
         "Add remote…" => "icons/link.svg",
         "Add entry…" => "icons/plus.svg",
