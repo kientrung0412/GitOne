@@ -124,6 +124,23 @@ pub struct ChangedFile {
     pub status: FileStatus,
 }
 
+impl ChangedFile {
+    /// An untracked folder listed as one entry (path ends with `/`).
+    pub fn is_dir(&self) -> bool {
+        self.path.ends_with('/')
+    }
+}
+
+/// How `status` lists untracked files.
+#[derive(Clone, Debug, Default)]
+pub struct StatusOpts {
+    /// One entry per untracked folder (`git status -unormal`) instead of one
+    /// per file: much faster when build output or new trees are not ignored.
+    pub group_untracked: bool,
+    /// Grouped folders to list file by file anyway.
+    pub expanded: Vec<String>,
+}
+
 #[derive(Clone, Debug)]
 #[allow(dead_code)]
 pub struct StashEntry {
@@ -245,6 +262,90 @@ pub fn git_command() -> Command {
     cmd
 }
 
+/// Path lists longer than this (in bytes) go through a pathspec file.
+const PATHSPEC_INLINE_MAX: usize = 6000;
+
+/// Progress of the git command running in the background: a line such as
+/// "Updating files:  45% (1234/2700)" and its fraction (when known).
+pub static PROGRESS: std::sync::Mutex<Option<(String, Option<f32>)>> = std::sync::Mutex::new(None);
+
+pub fn progress() -> Option<(String, Option<f32>)> {
+    PROGRESS.lock().ok().and_then(|p| p.clone())
+}
+
+pub fn clear_progress() {
+    if let Ok(mut p) = PROGRESS.lock() {
+        *p = None;
+    }
+}
+
+/// "Receiving objects:  45% (450/1000), 1.2 MiB | 3 MiB/s" → fraction 0.45.
+fn parse_progress(line: &str) -> Option<f32> {
+    let pct = line.find('%')?;
+    let digits: String = line[..pct]
+        .chars()
+        .rev()
+        .take_while(|c| c.is_ascii_digit())
+        .collect();
+    let n: f32 = digits.chars().rev().collect::<String>().parse().ok()?;
+    Some((n / 100.).clamp(0., 1.))
+}
+
+/// Runs a command, publishing its stderr progress lines in `PROGRESS`.
+fn run_streaming(mut c: Command) -> Result<GitOutput> {
+    use std::io::Read;
+    c.stdout(Stdio::piped()).stderr(Stdio::piped());
+    let mut child = c.spawn().context("failed to run git")?;
+    let mut so = child.stdout.take().context("no stdout")?;
+    let reader = std::thread::spawn(move || {
+        let mut out = Vec::new();
+        let _ = so.read_to_end(&mut out);
+        out
+    });
+    let mut stderr_all = Vec::new();
+    if let Some(mut se) = child.stderr.take() {
+        let mut buf = [0u8; 4096];
+        let mut line = Vec::new();
+        loop {
+            let n = match se.read(&mut buf) {
+                Ok(0) | Err(_) => break,
+                Ok(n) => n,
+            };
+            for &b in &buf[..n] {
+                if b == b'\r' || b == b'\n' {
+                    if !line.is_empty() {
+                        let text = String::from_utf8_lossy(&line).trim().to_string();
+                        let text = text.strip_prefix("remote: ").unwrap_or(&text).to_string();
+                        if !text.is_empty() {
+                            let frac = parse_progress(&text);
+                            if let Ok(mut p) = PROGRESS.lock() {
+                                *p = Some((text, frac));
+                            }
+                        }
+                        // Keep only final lines (not every "\r" update) for error messages.
+                        if b == b'\n' {
+                            stderr_all.extend_from_slice(&line);
+                            stderr_all.push(b'\n');
+                        }
+                        line.clear();
+                    }
+                } else {
+                    line.push(b);
+                }
+            }
+        }
+        stderr_all.extend_from_slice(&line);
+    }
+    let status = child.wait()?;
+    let stdout = reader.join().unwrap_or_default();
+    clear_progress();
+    Ok(GitOutput {
+        ok: status.success(),
+        stdout: String::from_utf8_lossy(&stdout).into_owned(),
+        stderr: String::from_utf8_lossy(&stderr_all).into_owned(),
+    })
+}
+
 /// Quote a path for use inside a shell snippet that git hands to `sh`
 /// (git for Windows ships its own sh, which understands forward slashes).
 pub fn sh_quote_path(p: &Path) -> String {
@@ -306,17 +407,65 @@ impl Repo {
         I: IntoIterator<Item = S>,
         S: AsRef<std::ffi::OsStr>,
     {
+        let mut args: Vec<std::ffi::OsString> = args
+            .into_iter()
+            .map(|a| a.as_ref().to_os_string())
+            .collect();
         let mut c = self.cmd();
-        c.args(args);
         for (k, v) in env {
             c.env(k, v);
         }
+        // Long-running commands report progress on stderr when asked to.
+        let streaming = args.first().and_then(|a| a.to_str()).is_some_and(|a| {
+            matches!(
+                a,
+                "checkout" | "switch" | "pull" | "fetch" | "push" | "clone"
+            )
+        });
+        if streaming {
+            args.insert(1, "--progress".into());
+            c.args(&args);
+            return run_streaming(c);
+        }
+        c.args(&args);
         let out = c.output().context("failed to run git")?;
         Ok(GitOutput {
             ok: out.status.success(),
             stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
             stderr: String::from_utf8_lossy(&out.stderr).into_owned(),
         })
+    }
+
+    /// Runs a command that takes a list of paths. Long lists go through
+    /// `--pathspec-from-file`, which avoids the command line length limit
+    /// (about 32 000 characters on Windows) when thousands of files are involved.
+    /// Paths are always literal (no glob magic).
+    pub fn run_paths(&self, base: &[&str], paths: &[String]) -> Result<String> {
+        let env = [("GIT_LITERAL_PATHSPECS", "1".to_string())];
+        let total: usize = paths.iter().map(|p| p.len() + 3).sum();
+        if total < PATHSPEC_INLINE_MAX {
+            let mut a: Vec<String> = base.iter().map(|s| s.to_string()).collect();
+            a.push("--".into());
+            a.extend(paths.iter().cloned());
+            return self.run_env(&a, &env);
+        }
+        static SEQ: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let n = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let file = self
+            .git_dir
+            .join(format!("GITONE_PATHSPEC_{}_{n}", std::process::id()));
+        let mut data = Vec::with_capacity(total);
+        for p in paths {
+            data.extend_from_slice(p.as_bytes());
+            data.push(0);
+        }
+        std::fs::write(&file, data)?;
+        let mut a: Vec<String> = base.iter().map(|s| s.to_string()).collect();
+        a.push(format!("--pathspec-from-file={}", file.to_string_lossy()));
+        a.push("--pathspec-file-nul".into());
+        let r = self.run_env(&a, &env);
+        let _ = std::fs::remove_file(&file);
+        r
     }
 
     /// Run git and return stdout, or an error carrying git's message.
@@ -621,7 +770,16 @@ impl Repo {
     // --------------------------------------------------------------- status
 
     pub fn status(&self) -> Result<Vec<ChangedFile>> {
-        let text = self.run(["status", "--porcelain=v1", "-z", "-uall"])?;
+        self.status_with(&StatusOpts::default())
+    }
+
+    pub fn status_with(&self, opts: &StatusOpts) -> Result<Vec<ChangedFile>> {
+        let mode = if opts.group_untracked {
+            "-unormal"
+        } else {
+            "-uall"
+        };
+        let text = self.run(["status", "--porcelain=v1", "-z", mode])?;
         let mut out = Vec::new();
         let mut parts = text.split('\0');
         while let Some(entry) = parts.next() {
@@ -658,8 +816,136 @@ impl Repo {
                 status,
             });
         }
+        if opts.group_untracked && !opts.expanded.is_empty() {
+            self.expand_untracked(&mut out, &opts.expanded);
+        }
         self.pair_moves(&mut out);
         Ok(out)
+    }
+
+    /// Replaces grouped untracked folders in `expanded` with their files.
+    fn expand_untracked(&self, files: &mut Vec<ChangedFile>, expanded: &[String]) {
+        let want: Vec<&String> = files
+            .iter()
+            .filter(|f| {
+                f.is_dir()
+                    && expanded
+                        .iter()
+                        .any(|e| f.path.starts_with(e.as_str()) || e.starts_with(f.path.as_str()))
+            })
+            .map(|f| &f.path)
+            .collect();
+        if want.is_empty() {
+            return;
+        }
+        let dirs: Vec<String> = want.into_iter().cloned().collect();
+        let listed = self
+            .run_paths(&["ls-files", "--others", "--exclude-standard", "-z"], &dirs)
+            .unwrap_or_default();
+        files.retain(|f| !dirs.contains(&f.path));
+        for p in listed
+            .split('\0')
+            .filter(|p| !p.is_empty())
+            .take(STATUS_LIMIT)
+        {
+            files.push(ChangedFile {
+                path: p.to_string(),
+                old_path: None,
+                status: FileStatus::Untracked,
+            });
+        }
+    }
+
+    /// Files inside an untracked folder (for its preview).
+    pub fn untracked_files_in(&self, dir: &str, max: usize) -> (Vec<String>, bool) {
+        let listed = self
+            .run_paths(
+                &["ls-files", "--others", "--exclude-standard", "-z"],
+                &[dir.to_string()],
+            )
+            .unwrap_or_default();
+        let mut all = listed.split('\0').filter(|p| !p.is_empty());
+        let v: Vec<String> = all.by_ref().take(max).map(String::from).collect();
+        let more = all.next().is_some();
+        (v, more)
+    }
+
+    /// Whether git's built-in file system monitor works here (Windows and macOS,
+    /// git 2.36+). `None` when git did not answer.
+    pub fn fsmonitor_supported(&self) -> bool {
+        match self.run_raw(["fsmonitor--daemon", "status"]) {
+            Ok(o) => {
+                let e = o.stderr.to_lowercase();
+                !(e.contains("not supported")
+                    || e.contains("not a git command")
+                    || e.contains("unknown"))
+            }
+            Err(_) => false,
+        }
+    }
+
+    /// Time a `git status`, with untracked files listed one by one or by folder.
+    pub fn time_status(&self, group_untracked: bool) -> Option<u128> {
+        let start = std::time::Instant::now();
+        let mode = if group_untracked { "-unormal" } else { "-uall" };
+        let out = self
+            .run_raw(["status", "--porcelain=v1", "-z", mode])
+            .ok()?;
+        out.ok.then(|| start.elapsed().as_millis())
+    }
+
+    /// Turns one of the speed-up settings on or off for this repository.
+    pub fn set_perf(&self, key: &str, on: bool) -> Result<String> {
+        match key {
+            "core.fsmonitor" => {
+                self.run([
+                    "config",
+                    "core.fsmonitor",
+                    if on { "true" } else { "false" },
+                ])?;
+                let _ = self.run_raw(["fsmonitor--daemon", if on { "start" } else { "stop" }]);
+            }
+            "core.untrackedCache" => {
+                self.run([
+                    "config",
+                    "core.untrackedCache",
+                    if on { "true" } else { "false" },
+                ])?;
+                self.run([
+                    "update-index",
+                    if on {
+                        "--untracked-cache"
+                    } else {
+                        "--no-untracked-cache"
+                    },
+                ])?;
+            }
+            "feature.manyFiles" => {
+                self.run([
+                    "config",
+                    "feature.manyFiles",
+                    if on { "true" } else { "false" },
+                ])?;
+                // Version 4 compresses paths: a smaller index is faster to read and write.
+                self.run([
+                    "update-index",
+                    "--index-version",
+                    if on { "4" } else { "2" },
+                ])?;
+                if on {
+                    let _ = self.run(["update-index", "--untracked-cache"]);
+                }
+            }
+            _ => bail!("unknown setting {key}"),
+        }
+        Ok(String::new())
+    }
+
+    /// Size of the index file: a cheap measure of how many files the repository tracks.
+    pub fn index_size(&self) -> u64 {
+        std::fs::metadata(self.git_dir.join("index"))
+            .map(|m| m.len())
+            .unwrap_or(0)
     }
 
     /// Joins a deleted file with an unversioned file of the same name and
@@ -673,7 +959,9 @@ impl Repo {
         for (i, f) in files.iter().enumerate() {
             match f.status {
                 FileStatus::Deleted => deleted.entry(base(&f.path)).or_default().push(i),
-                FileStatus::Untracked => untracked.entry(base(&f.path)).or_default().push(i),
+                FileStatus::Untracked if !f.is_dir() => {
+                    untracked.entry(base(&f.path)).or_default().push(i)
+                }
                 _ => {}
             }
         }
@@ -808,6 +1096,21 @@ impl Repo {
         if file.status == FileStatus::Moved {
             return self.moved_diff(file, ignore_ws);
         }
+        if file.is_dir() {
+            let (names, more) = self.untracked_files_in(&file.path, 5000);
+            let mut text = format!(
+                "# Untracked folder: {} file{}{}\n",
+                names.len(),
+                if names.len() == 1 { "" } else { "s" },
+                if more { " shown (more not listed)" } else { "" }
+            );
+            text.push_str("# Use the list button on its row to choose files one by one.\n\n");
+            for n in names {
+                text.push_str(&n);
+                text.push('\n');
+            }
+            return Ok(synthetic_added_diff(&file.path, &text));
+        }
         if file.status == FileStatus::Untracked {
             let full = self.root.join(&file.path);
             let content = read_text_lossy(&full)?;
@@ -926,9 +1229,7 @@ impl Repo {
 
     pub fn commit(&self, message: &str, paths: &[String], amend: bool) -> Result<String> {
         if !paths.is_empty() {
-            let mut add: Vec<String> = vec!["add".into(), "-A".into(), "--".into()];
-            add.extend(paths.iter().cloned());
-            self.run(&add)?;
+            self.run_paths(&["add", "-A"], paths)?;
         }
         let msg_file = self.git_dir.join("GITONE_COMMIT_MSG");
         std::fs::write(&msg_file, message)?;
@@ -941,11 +1242,12 @@ impl Repo {
             args.push("--amend".into());
         }
         // In the middle of a merge git refuses a partial commit; commit everything staged.
-        if !paths.is_empty() && self.op_state() == OpState::None {
-            args.push("--".into());
-            args.extend(paths.iter().cloned());
-        }
-        let r = self.run(&args);
+        let r = if !paths.is_empty() && self.op_state() == OpState::None {
+            let base: Vec<&str> = args.iter().map(|s| s.as_str()).collect();
+            self.run_paths(&base, paths)
+        } else {
+            self.run(&args)
+        };
         let _ = std::fs::remove_file(&msg_file);
         r
     }
@@ -966,20 +1268,13 @@ impl Repo {
             .map(|f| f.path.clone())
             .collect();
         if !added.is_empty() {
-            let mut a: Vec<String> = vec!["rm".into(), "--cached".into(), "-q".into(), "--".into()];
-            a.extend(added.iter().cloned());
-            self.run(&a)?;
+            self.run_paths(&["rm", "--cached", "-q", "-r"], &added)?;
         }
         if !tracked.is_empty() {
-            let mut a: Vec<String> = vec![
-                "restore".into(),
-                "--staged".into(),
-                "--worktree".into(),
-                "--source=HEAD".into(),
-                "--".into(),
-            ];
-            a.extend(tracked);
-            self.run(&a)?;
+            self.run_paths(
+                &["restore", "--staged", "--worktree", "--source=HEAD"],
+                &tracked,
+            )?;
         }
         for f in files {
             if matches!(
@@ -987,7 +1282,11 @@ impl Repo {
                 FileStatus::Untracked | FileStatus::Added | FileStatus::Moved
             ) {
                 let p = self.root.join(&f.path);
-                let _ = std::fs::remove_file(p);
+                if f.is_dir() {
+                    let _ = std::fs::remove_dir_all(p);
+                } else {
+                    let _ = std::fs::remove_file(p);
+                }
             }
         }
         Ok(())
@@ -1740,6 +2039,49 @@ pub fn config_dir() -> PathBuf {
 #[cfg(test)]
 mod move_tests {
     use super::*;
+
+    #[test]
+    fn progress_lines() {
+        assert_eq!(
+            parse_progress("Updating files:  45% (1234/2700)"),
+            Some(0.45)
+        );
+        assert_eq!(
+            parse_progress("Receiving objects: 100% (10/10), done."),
+            Some(1.0)
+        );
+        assert_eq!(parse_progress("Enumerating objects: 5, done."), None);
+    }
+
+    #[test]
+    fn many_paths_go_through_a_file() {
+        let dir = std::env::temp_dir().join(format!("gitone-pathspec-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let g = |args: &[&str]| {
+            let ok = git_command()
+                .current_dir(&dir)
+                .args(args)
+                .status()
+                .unwrap()
+                .success();
+            assert!(ok, "{args:?}");
+        };
+        g(&["init", "-q"]);
+        let mut paths = Vec::new();
+        for i in 0..400 {
+            let p = format!("a-rather-long-directory-name/with-some-depth/file-number-{i}[x].txt");
+            std::fs::create_dir_all(dir.join("a-rather-long-directory-name/with-some-depth"))
+                .unwrap();
+            std::fs::write(dir.join(&p), "x").unwrap();
+            paths.push(p);
+        }
+        let repo = Repo::open(&dir).unwrap();
+        repo.run_paths(&["add", "-A"], &paths).unwrap();
+        let staged = repo.run(["diff", "--cached", "--name-only"]).unwrap();
+        assert_eq!(staged.lines().count(), 400);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn similar_content_detects_moves() {

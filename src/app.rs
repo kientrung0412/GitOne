@@ -22,6 +22,7 @@ use crate::graph::{self, GraphRow};
 use crate::text_input::{InputEvent, TextInput};
 use crate::theme;
 use crate::ui::{self, Btn};
+use crate::views::checkout::CheckoutKind;
 
 actions!(
     gitone,
@@ -298,6 +299,8 @@ pub struct CommitDetail {
 /// Everything read from the repository in one background pass.
 #[derive(Default)]
 pub struct Snapshot {
+    /// Untracked files are listed by folder (big repository or by choice).
+    pub untracked_grouped: bool,
     pub head_branch: Option<String>,
     pub head_hash: Option<String>,
     pub branches: Branches,
@@ -389,6 +392,8 @@ fn load_snapshot(
     filter: &LogFilter,
     log_key: &str,
     force_log: bool,
+    view: UntrackedView,
+    expanded: Vec<String>,
 ) -> (Snapshot, Option<LogPage>) {
     let mut s = Snapshot::default();
     s.head_branch = repo.head_branch();
@@ -409,7 +414,18 @@ fn load_snapshot(
     } else {
         None
     };
-    s.status = repo.status().unwrap_or_default();
+    let group_untracked = match view {
+        UntrackedView::Files => false,
+        UntrackedView::Folders => true,
+        UntrackedView::Auto => repo.index_size() > BIG_INDEX,
+    };
+    s.untracked_grouped = group_untracked;
+    s.status = repo
+        .status_with(&git::StatusOpts {
+            group_untracked,
+            expanded,
+        })
+        .unwrap_or_default();
     let mut stashes = repo.stashes();
     for st in stashes.iter_mut().take(10) {
         st.files = repo.stash_files(&st.reference).len();
@@ -487,6 +503,8 @@ pub enum Act {
     SetMergeBranch(String),
     // working tree
     DiscardFiles(Vec<String>),
+    ExpandUntracked(String),
+    CollapseUntracked(String),
     PromptStash,
     PromptShelve,
     // settings
@@ -585,6 +603,7 @@ pub enum ConfirmPurpose {
     AbortOp,
     RemoveRemote(String),
     UnsetConfig(String),
+    Checkout(crate::views::checkout::CheckoutKind),
 }
 
 pub enum Modal {
@@ -644,7 +663,22 @@ pub struct Settings {
     /// Commit without checking the syntax of the files first.
     #[serde(default)]
     pub skip_syntax_check: bool,
+    /// How untracked files are listed.
+    #[serde(default)]
+    pub untracked_view: UntrackedView,
 }
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, serde::Serialize, serde::Deserialize)]
+pub enum UntrackedView {
+    /// Folders on big repositories (index over `BIG_INDEX` bytes), files otherwise.
+    #[default]
+    Auto,
+    Files,
+    Folders,
+}
+
+/// An index this large means hundreds of thousands of tracked files.
+pub const BIG_INDEX: u64 = 16 << 20;
 
 /// Sizes of resizable panels, remembered between sessions.
 #[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
@@ -740,6 +774,10 @@ pub struct Workspace {
     pub syntax: HashMap<String, crate::views::syntax::SyntaxEntry>,
     pub syntax_gen: usize,
     pub syntax_running: bool,
+    /// Grouped untracked folders the user opened to list their files.
+    pub untracked_expanded: HashSet<String>,
+    /// Text and fraction of the running git command's progress.
+    pub busy_progress: Option<(String, Option<f32>)>,
     pub commit_file: Option<String>,
     pub commit_pane: Entity<crate::views::diff_pane::DiffPane>,
     /// Splitter being dragged: (which, mouse start, value at start).
@@ -946,6 +984,8 @@ impl Workspace {
             syntax: HashMap::new(),
             syntax_gen: 0,
             syntax_running: false,
+            untracked_expanded: HashSet::new(),
+            busy_progress: None,
             commit_file: None,
             commit_pane,
             dragging: None,
@@ -1071,12 +1111,16 @@ impl Workspace {
         let generation = self.load_generation;
         let filter = self.log_filter.clone();
         let key = self.log_key.clone();
+        let view = self.settings.untracked_view;
+        let expanded: Vec<String> = self.untracked_expanded.iter().cloned().collect();
         self.loading = true;
         cx.notify();
         cx.spawn(async move |this, cx| {
             let (snap, page) = cx
                 .background_executor()
-                .spawn(async move { load_snapshot(&repo, &filter, &key, force_log) })
+                .spawn(
+                    async move { load_snapshot(&repo, &filter, &key, force_log, view, expanded) },
+                )
                 .await;
             this.update(cx, |this, cx| {
                 if this.load_generation != generation {
@@ -1302,7 +1346,33 @@ impl Workspace {
         };
         let label: String = label.into();
         self.busy = Some(label.clone());
+        self.busy_progress = None;
+        git::clear_progress();
         cx.notify();
+        // Show the command's progress ("Updating files: 45%") while it runs.
+        cx.spawn(async move |this, cx| loop {
+            cx.background_executor()
+                .timer(std::time::Duration::from_millis(120))
+                .await;
+            let Ok(running) = this.update(cx, |this, cx| {
+                if this.busy.is_none() {
+                    this.busy_progress = None;
+                    return false;
+                }
+                let p = git::progress();
+                if p != this.busy_progress {
+                    this.busy_progress = p;
+                    cx.notify();
+                }
+                true
+            }) else {
+                break;
+            };
+            if !running {
+                break;
+            }
+        })
+        .detach();
         cx.spawn(async move |this, cx| {
             let result = cx
                 .background_executor()
@@ -1310,6 +1380,7 @@ impl Workspace {
                 .await;
             this.update(cx, |this, cx| {
                 this.busy = None;
+                this.busy_progress = None;
                 match &result {
                     Ok(out) => {
                         let out = out.trim();
@@ -1865,9 +1936,7 @@ impl Workspace {
                         if value.is_empty() {
                             return;
                         }
-                        self.run_git(format!("Checkout {value}"), cx, move |r| {
-                            r.run(["checkout", &value])
-                        });
+                        self.checkout(CheckoutKind::Revision(value), cx);
                     }
                     InputPurpose::EditMessage { hash } => {
                         if value.is_empty() {
@@ -2029,6 +2098,7 @@ impl Workspace {
                     });
                 }
                 ConfirmPurpose::AbortOp => self.abort_operation(cx),
+                ConfirmPurpose::Checkout(kind) => self.checkout_now(kind, cx),
                 ConfirmPurpose::RemoveRemote(name) => {
                     self.run_git_then(
                         format!("Remove remote {name}"),
@@ -2228,11 +2298,7 @@ impl Workspace {
                 cx.write_to_clipboard(ClipboardItem::new_string(h.clone()));
                 self.show_toast(format!("Copied {}", &h[..h.len().min(12)]), false, cx);
             }
-            Act::CheckoutRevision(h) => {
-                self.run_git(format!("Checkout {}", &h[..h.len().min(7)]), cx, move |r| {
-                    r.run(["checkout", "--detach", &h])
-                })
-            }
+            Act::CheckoutRevision(h) => self.checkout(CheckoutKind::Detach(h), cx),
             Act::NewBranchAt(h) => self.open_input(
                 "New Branch",
                 Some(format!("Create a branch at {}", &h[..h.len().min(7)])),
@@ -2429,22 +2495,23 @@ impl Workspace {
                     cx,
                 );
             }
-            Act::Checkout(b) => {
-                self.run_git(format!("Checkout {b}"), cx, move |r| r.run(["switch", &b]))
-            }
+            Act::Checkout(b) => self.checkout(CheckoutKind::Branch(b), cx),
+            Act::ExpandUntracked(d) => self.expand_untracked(d, cx),
+            Act::CollapseUntracked(d) => self.collapse_untracked(d, cx),
             Act::CheckoutRemote(rb) => {
                 let local = rb
                     .split_once('/')
                     .map(|x| x.1.to_string())
                     .unwrap_or(rb.clone());
                 let exists = self.snap.branches.local.iter().any(|b| b.name == local);
-                self.run_git(format!("Checkout {rb}"), cx, move |r| {
-                    if exists {
-                        r.run(["switch", &local])
-                    } else {
-                        r.run(["switch", "-c", &local, "--track", &rb])
-                    }
-                })
+                self.checkout(
+                    CheckoutKind::Remote {
+                        remote: rb,
+                        local,
+                        exists,
+                    },
+                    cx,
+                )
             }
             Act::NewBranchFrom(b) => self.open_input(
                 "New Branch",
@@ -2970,7 +3037,7 @@ impl Workspace {
                 .flex()
                 .items_center()
                 .gap(px(6.))
-                .px(px(12.))
+                .px(px(10.))
                 .py(px(6.))
                 .rounded(px(6.))
                 .cursor_pointer()
@@ -2983,6 +3050,24 @@ impl Workspace {
                 .when(!active, |d| {
                     d.hover(|s| s.bg(theme::hover()).text_color(theme::text()))
                 })
+                .child(ui::icon(
+                    match t {
+                        Tab::Log => "icons/history.svg",
+                        Tab::Commit => "icons/commit.svg",
+                        Tab::Stash => "icons/archive.svg",
+                        Tab::Rebase => "icons/rebase.svg",
+                        Tab::Merge => "icons/merge.svg",
+                        Tab::Conflicts => "icons/warning.svg",
+                        Tab::Branches => "icons/branch.svg",
+                        Tab::Settings => "icons/settings.svg",
+                    },
+                    13.,
+                    if active {
+                        theme::white()
+                    } else {
+                        theme::text_faint()
+                    },
+                ))
                 .child(label)
                 .when_some(badge.filter(|b| b.0 > 0), |d, (n, c)| {
                     d.child(ui::count_badge(n, c))
@@ -3223,7 +3308,10 @@ impl Workspace {
 
     fn render_status_bar(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let left = if let Some(b) = &self.busy {
-            format!("⟳ {b}…")
+            match &self.busy_progress {
+                Some((p, _)) => format!("⟳ {b} · {p}"),
+                None => format!("⟳ {b}…"),
+            }
         } else if self.loading {
             "Loading…".into()
         } else {
@@ -3268,6 +3356,24 @@ impl Workspace {
         };
         let crlf = self.commit_pane.read(cx).crlf();
         let _ = cx;
+        let bar = self.busy.as_ref().map(|_| {
+            let frac = self.busy_progress.as_ref().and_then(|(_, f)| *f);
+            div()
+                .w(px(140.))
+                .h(px(5.))
+                .flex_none()
+                .rounded(px(3.))
+                .bg(theme::border())
+                .overflow_hidden()
+                .child(
+                    div()
+                        .h_full()
+                        .rounded(px(3.))
+                        .bg(theme::accent())
+                        // Unknown progress: a short marker.
+                        .w(px(140. * frac.unwrap_or(0.15).max(0.03))),
+                )
+        });
         div()
             .flex()
             .flex_none()
@@ -3280,7 +3386,15 @@ impl Workspace {
             .border_color(theme::border())
             .text_size(px(12.))
             .text_color(theme::text_muted())
-            .child(left)
+            .children(bar)
+            .child(
+                div()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_ellipsis()
+                    .child(left),
+            )
             .child(track)
             .child(div().flex_1())
             .when_some(self.repo.as_ref(), |d, r| {
@@ -3860,9 +3974,29 @@ pub fn render_menu_panel(
                 } else {
                     theme::text()
                 })
-                .child(div().w(px(10.)).when(item.checked, |d| {
-                    d.child(ui::icon("icons/check.svg", 11., theme::text()))
-                }))
+                .child(
+                    div()
+                        .w(px(14.))
+                        .flex()
+                        .flex_none()
+                        .justify_center()
+                        .when(item.checked, |d| {
+                            d.child(ui::icon("icons/check.svg", 11., theme::text()))
+                        })
+                        .when(!item.checked, |d| {
+                            d.when_some(act_icon(&act), |d, name| {
+                                d.child(ui::icon(
+                                    name,
+                                    13.,
+                                    if item.danger {
+                                        theme::red()
+                                    } else {
+                                        theme::text_muted()
+                                    },
+                                ))
+                            })
+                        }),
+                )
                 .child(div().whitespace_nowrap().child(item.label.clone()))
                 .child(div().flex_1())
                 .when_some(item.hint.clone(), |d, h| {
@@ -3885,6 +4019,55 @@ pub fn render_menu_panel(
                 )
                 .into_any_element()
         }))
+}
+
+/// The icon of a menu action. Choices in a list (a branch to filter by, a
+/// font…) have none, so the list stays easy to scan.
+fn act_icon(act: &Act) -> Option<&'static str> {
+    Some(match act {
+        Act::CopyHash(_) | Act::CopyHashes(_) => "icons/copy.svg",
+        Act::CheckoutRevision(_)
+        | Act::Checkout(_)
+        | Act::CheckoutRemote(_)
+        | Act::PromptCheckoutRevision => "icons/checkout.svg",
+        Act::NewBranchAt(_) | Act::NewBranchFrom(_) | Act::PromptNewBranch => {
+            "icons/branch-plus.svg"
+        }
+        Act::NewTagAt(_) => "icons/tag.svg",
+        Act::CherryPick(_) | Act::CherryPickMany(_) => "icons/cherry.svg",
+        Act::Revert(_) | Act::RevertMany(_) => "icons/revert.svg",
+        Act::EditMessage(_) | Act::RenameBranch(_) => "icons/edit.svg",
+        Act::RebaseFrom(_) | Act::RebaseCurrentOnto(_) | Act::CheckoutAndRebase(_) => {
+            "icons/rebase.svg"
+        }
+        Act::ResetTo(..) => "icons/reset.svg",
+        Act::ShowCommitDiff(..) | Act::DiffWithWorking(_) => "icons/diff.svg",
+        Act::SquashCommits(_) => "icons/squash.svg",
+        Act::DropCommits(_)
+        | Act::DeleteBranch(_)
+        | Act::DeleteRemoteBranch(_)
+        | Act::DeleteTag(_) => "icons/trash.svg",
+        Act::DiscardFiles(_) => "icons/undo.svg",
+        Act::Compare(_) => "icons/compare.svg",
+        Act::MergeIntoCurrent(_) => "icons/merge.svg",
+        Act::PushBranch(_) | Act::PushTag(_) => "icons/push.svg",
+        Act::PromptPathFilter => "icons/filter.svg",
+        Act::ClearPathFilter => "icons/close.svg",
+        Act::OpenRepoPicker => "icons/folder-open.svg",
+        Act::PromptStash => "icons/archive.svg",
+        Act::PromptShelve => "icons/inbox.svg",
+        Act::ExpandUntracked(_) => "icons/list.svg",
+        Act::CollapseUntracked(_) => "icons/folder.svg",
+        Act::SetLogBranch(_)
+        | Act::SetLogAuthor(_)
+        | Act::SetLogSince(..)
+        | Act::OpenRepo(_)
+        | Act::SetRebaseAction(..)
+        | Act::SetRebaseOnto(_)
+        | Act::SetMergeBranch(_)
+        | Act::SetUiFont(_)
+        | Act::SetConfig(..) => return None,
+    })
 }
 
 fn render_shortcuts(cx: &mut Context<Workspace>) -> AnyElement {

@@ -27,6 +27,14 @@ Các vách ngăn (danh sách file, ô commit message, sidebar và panel chi ti�
 
 **Repository rất lớn (AOSP…)**: log được đọc dạng luồng từ `git log` (nạp 1 500 commit đầu rồi thêm dần khi cuộn), đồ thị tính tăng dần; repo trên 300 000 object bỏ `--date-order` để mở tức thì; chi tiết commit và “In branches” tải nền; danh sách nhánh/tag và status được giới hạn để giao diện không bị chậm. Settings → Performance có nút ghi `commit-graph` (`git commit-graph write --reachable --changed-paths`) giúp log, lọc theo đường dẫn và tìm nhánh chứa commit nhanh hơn nhiều.
 
+Ngoài ra, cho repo cực lớn:
+
+- **Settings → Performance**: bật/tắt `core.fsmonitor` (daemon theo dõi file, Windows/macOS), `core.untrackedCache` và `feature.manyFiles` (index phiên bản 4) cho riêng repo; nút *Measure* đo thời gian `git status` trước và sau khi đổi.
+- **File chưa theo dõi theo thư mục**: với index trên 16 MB (hoặc chọn *Folders*), thư mục mới hiện thành một dòng (`git status -unormal`) thay vì liệt kê hàng nghìn file; bấm nút ☰ trên dòng hoặc chuột phải → *List Files in Folder* để mở, *Group as Folder* để gộp lại.
+- **Commit/rollback nhiều file**: danh sách dài được truyền qua `--pathspec-from-file` nên không vướng giới hạn độ dài dòng lệnh (khoảng 32 000 ký tự trên Windows).
+- **Checkout có cảnh báo và tiến độ**: trước khi checkout, GitOne đếm số file sẽ bị ghi lại; trên 5 000 file sẽ hỏi trước. Checkout, pull, fetch, push hiện tiến độ của git (ví dụ `Updating files: 45%`) cùng thanh tiến trình ở thanh trạng thái.
+- **Icon** cho mọi thao tác: tab, nút và menu chuột phải.
+
 Pull / Push / Fetch chạy nền, không khóa giao diện. Ô nhập văn bản hỗ trợ IME (gõ tiếng Việt bằng Unikey, ibus-bamboo, fcitx).
 
 <p>

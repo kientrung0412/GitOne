@@ -6,7 +6,7 @@ use gpui::{
     SharedString, Window,
 };
 
-use crate::app::{Act, ConfirmPurpose, InputPurpose, MenuItem, Workspace};
+use crate::app::{Act, ConfirmPurpose, InputPurpose, MenuItem, UntrackedView, Workspace};
 use crate::text_input::TextInput;
 use crate::theme;
 use crate::ui::{self, Btn};
@@ -90,6 +90,11 @@ pub struct GitConfigState {
     pub identity: Vec<Entity<TextInput>>,
     pub commit_graph: bool,
     pub objects: u64,
+    pub index_size: u64,
+    pub fsmonitor_supported: bool,
+    /// `git status` time with untracked files listed by file and by folder.
+    pub status_ms: Option<(Option<u128>, Option<u128>)>,
+    pub measuring: bool,
 }
 
 impl GitConfigState {
@@ -126,6 +131,9 @@ pub enum SettingsAct {
     AddRemote,
     Reload,
     WriteCommitGraph,
+    SetPerf(&'static str, bool),
+    MeasureStatus,
+    SetUntrackedView(UntrackedView),
 }
 
 impl Workspace {
@@ -147,6 +155,10 @@ impl Workspace {
                 identity,
                 commit_graph: false,
                 objects: 0,
+                index_size: 0,
+                fsmonitor_supported: false,
+                status_ms: None,
+                measuring: false,
             });
         }
         self.refresh_git_config(cx);
@@ -166,6 +178,8 @@ impl Workspace {
         st.remotes = repo.remotes_with_urls();
         st.commit_graph = repo.has_commit_graph();
         st.objects = repo.object_count();
+        st.index_size = repo.index_size();
+        st.fsmonitor_supported = repo.fsmonitor_supported();
         cx.notify();
     }
 
@@ -203,6 +217,52 @@ impl Workspace {
                         }
                     },
                 );
+            }
+            SettingsAct::SetPerf(key, on) => {
+                self.run_git_then(
+                    format!("{} {key}", if on { "Enable" } else { "Disable" }),
+                    cx,
+                    move |r| r.set_perf(key, on),
+                    |this, _, cx| {
+                        if let Some(st) = &mut this.git_cfg {
+                            st.status_ms = None;
+                        }
+                        this.refresh_git_config(cx);
+                    },
+                );
+            }
+            SettingsAct::MeasureStatus => {
+                let Some(repo) = self.repo.clone() else {
+                    return;
+                };
+                if let Some(st) = &mut self.git_cfg {
+                    st.measuring = true;
+                }
+                cx.notify();
+                cx.spawn(async move |this, cx| {
+                    let t = cx
+                        .background_executor()
+                        .spawn(async move {
+                            // Warm the file system cache first, as everyday use would.
+                            let _ = repo.time_status(true);
+                            (repo.time_status(false), repo.time_status(true))
+                        })
+                        .await;
+                    this.update(cx, |this, cx| {
+                        if let Some(st) = &mut this.git_cfg {
+                            st.status_ms = Some(t);
+                            st.measuring = false;
+                        }
+                        cx.notify();
+                    })
+                    .ok();
+                })
+                .detach();
+            }
+            SettingsAct::SetUntrackedView(v) => {
+                self.settings.untracked_view = v;
+                self.settings.save();
+                self.reload(cx);
             }
             SettingsAct::Reload => {
                 self.refresh_git_config(cx);
@@ -523,6 +583,138 @@ impl Workspace {
             ui::button("write-cg", if cg { "Rewrite commit-graph" } else { "Write commit-graph" }, if cg { Btn::Default } else { Btn::Primary })
                 .on_click(cx.listener(|this, _, w, cx| this.dispatch_settings(SettingsAct::WriteCommitGraph, w, cx))),
         ));
+        perf = perf.child(row(
+            format!("Index: {}", fmt_bytes(st.index_size)),
+            "The list of tracked files git reads on every status, commit and checkout.",
+            div(),
+        ));
+        let on = |key: &str| {
+            st.local(key)
+                .or_else(|| st.inherited(key))
+                .is_some_and(|v| matches!(v.to_lowercase().as_str(), "true" | "yes" | "on" | "1"))
+        };
+        let toggle = |id: &'static str,
+                      key: &'static str,
+                      enabled: bool,
+                      available: bool,
+                      cx: &mut Context<Self>| {
+            let b = ui::button(
+                id,
+                if !available {
+                    "Not available"
+                } else if enabled {
+                    "Turn off"
+                } else {
+                    "Turn on"
+                },
+                if enabled || !available {
+                    Btn::Default
+                } else {
+                    Btn::Primary
+                },
+            );
+            if available {
+                b.on_click(cx.listener(move |this, _, w, cx| {
+                    this.dispatch_settings(SettingsAct::SetPerf(key, !enabled), w, cx)
+                }))
+            } else {
+                b.opacity(0.5)
+            }
+        };
+        let fsm = on("core.fsmonitor");
+        perf = perf.child(row(
+            format!("File system monitor (core.fsmonitor): {}", if fsm { "on" } else { "off" }),
+            if st.fsmonitor_supported {
+                "A background daemon watches the working tree, so git status no longer scans every file. The biggest speed-up for huge trees."
+            } else {
+                "git's built-in monitor works on Windows and macOS (git 2.36 or newer); it is not available on this system."
+            },
+            toggle("perf-fsm", "core.fsmonitor", fsm, st.fsmonitor_supported || fsm, cx),
+        ));
+        let mf = on("feature.manyFiles");
+        let uc_set = st
+            .local("core.untrackedCache")
+            .or_else(|| st.inherited("core.untrackedCache"))
+            .is_some();
+        // feature.manyFiles turns the untracked cache on unless it is set explicitly.
+        let uc_implied = mf && !uc_set;
+        let uc = on("core.untrackedCache") || uc_implied;
+        perf = perf.child(row(
+            format!(
+                "Untracked cache (core.untrackedCache): {}",
+                if uc_implied { "on (via feature.manyFiles)" } else if uc { "on" } else { "off" }
+            ),
+            "Remembers which folders hold no new files, so they are not read again on every status.",
+            toggle("perf-uc", "core.untrackedCache", uc, true, cx),
+        ));
+        perf = perf.child(row(
+            format!("Many files mode (feature.manyFiles): {}", if mf { "on" } else { "off" }),
+            "Index format 4 (smaller, faster to read and write) and the untracked cache. Recommended for AOSP-size trees.",
+            toggle("perf-mf", "feature.manyFiles", mf, true, cx),
+        ));
+        let view = self.settings.untracked_view;
+        let big = st.index_size > crate::app::BIG_INDEX;
+        let mut views = div().flex().gap(px(4.));
+        for (i, (v, label)) in [
+            (
+                UntrackedView::Auto,
+                if big {
+                    "Auto (folders)"
+                } else {
+                    "Auto (files)"
+                },
+            ),
+            (UntrackedView::Files, "Files"),
+            (UntrackedView::Folders, "Folders"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            views = views.child(
+                ui::button(
+                    ("untracked-view", i),
+                    label,
+                    if v == view {
+                        Btn::Primary
+                    } else {
+                        Btn::Default
+                    },
+                )
+                .on_click(cx.listener(move |this, _, w, cx| {
+                    this.dispatch_settings(SettingsAct::SetUntrackedView(v), w, cx)
+                })),
+            );
+        }
+        perf = perf.child(row(
+            "Untracked files",
+            "Folders: a new folder is one entry (git status -unormal), opened on demand. Much faster when build output is not ignored. Auto picks folders for indexes over 16 MB.",
+            views,
+        ));
+        let measured = match st.status_ms {
+            _ if st.measuring => "Measuring…".to_string(),
+            Some((files, folders)) => {
+                let f = |t: Option<u128>| {
+                    t.map(|t| format!("{t} ms"))
+                        .unwrap_or_else(|| "failed".into())
+                };
+                format!(
+                    "git status: {} listing files, {} listing folders",
+                    f(files),
+                    f(folders)
+                )
+            }
+            None => {
+                "Time git status in this repository, before and after changing the settings above."
+                    .into()
+            }
+        };
+        perf = perf.child(row(
+            "Status speed",
+            measured,
+            ui::button("perf-measure", "Measure", Btn::Default).on_click(cx.listener(
+                |this, _, w, cx| this.dispatch_settings(SettingsAct::MeasureStatus, w, cx),
+            )),
+        ));
         page = page.child(perf);
 
         // ---- raw local config
@@ -711,6 +903,15 @@ fn dropdown(
                 }
             }),
         )
+}
+
+fn fmt_bytes(n: u64) -> String {
+    match n {
+        n if n >= 1 << 30 => format!("{:.1} GB", n as f64 / (1u64 << 30) as f64),
+        n if n >= 1 << 20 => format!("{:.1} MB", n as f64 / (1u64 << 20) as f64),
+        n if n >= 1 << 10 => format!("{:.0} KB", n as f64 / 1024.),
+        n => format!("{n} B"),
+    }
 }
 
 fn fmt_count(n: u64) -> String {

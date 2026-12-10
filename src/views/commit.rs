@@ -57,6 +57,17 @@ impl Workspace {
         cx.notify();
     }
 
+    /// Lists the files of a grouped untracked folder.
+    pub fn expand_untracked(&mut self, dir: String, cx: &mut Context<Self>) {
+        self.untracked_expanded.insert(dir);
+        self.reload(cx);
+    }
+
+    pub fn collapse_untracked(&mut self, dir: String, cx: &mut Context<Self>) {
+        self.untracked_expanded.remove(&dir);
+        self.reload(cx);
+    }
+
     fn toggle_amend(&mut self, cx: &mut Context<Self>) {
         self.amend = !self.amend;
         if self.amend {
@@ -158,7 +169,7 @@ impl Workspace {
             }
             let names: Vec<(usize, &str)> = items
                 .iter()
-                .map(|&i| (i, self.snap.status[i].path.as_str()))
+                .map(|&i| (i, self.snap.status[i].path.trim_end_matches('/')))
                 .collect();
             let big = items.len() > BIG_TREE;
             let default_open = move |depth: usize| !big || depth == 0;
@@ -426,10 +437,22 @@ impl Workspace {
     ) -> AnyElement {
         let checked = self.commit_checked.contains(&f.path);
         let selected = self.commit_file.as_deref() == Some(f.path.as_str());
-        let (name, dir) = ui::split_path(&f.path);
+        let is_dir = f.is_dir();
+        let (name, dir) = ui::split_path(f.path.trim_end_matches('/'));
+        let name = if is_dir { format!("{name}/") } else { name };
         let p1 = f.path.clone();
         let p2 = f.path.clone();
         let p3 = f.path.clone();
+        let p4 = f.path.clone();
+        // An untracked file listed because its folder was opened: it can be grouped again.
+        let opened_parent = (f.status == FileStatus::Untracked && !is_dir)
+            .then(|| {
+                self.untracked_expanded
+                    .iter()
+                    .find(|d| f.path.starts_with(d.as_str()))
+                    .cloned()
+            })
+            .flatten();
         let color = ui::status_color(f.status);
         let issues = self.syntax_issues_of(&f.path);
         // Moves and renames say where the file came from.
@@ -481,6 +504,9 @@ impl Workspace {
                     cx.notify();
                 },
             )))
+            .when(is_dir, |d| {
+                d.child(ui::icon("icons/folder.svg", 13., theme::orange()))
+            })
             .child(
                 div()
                     .text_color(color)
@@ -488,6 +514,25 @@ impl Workspace {
                     .whitespace_nowrap()
                     .child(name),
             )
+            .when(is_dir, |d| {
+                let p = f.path.clone();
+                d.child(
+                    div()
+                        .text_size(px(12.))
+                        .text_color(theme::text_faint())
+                        .whitespace_nowrap()
+                        .child("new folder"),
+                )
+                .child(div().flex_1())
+                .child(
+                    ui::icon_button(("cdir-open", i), "icons/list.svg")
+                        .tooltip(ui::tooltip("List the files in this folder"))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.expand_untracked(p.clone(), cx);
+                            cx.stop_propagation();
+                        })),
+                )
+            })
             .when(flat, |d| {
                 d.child(
                     div()
@@ -541,12 +586,27 @@ impl Workspace {
             .on_mouse_down(
                 MouseButton::Right,
                 cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
-                    let items = vec![
+                    let mut items = Vec::new();
+                    if is_dir {
+                        items.push(MenuItem::new(
+                            "List Files in Folder",
+                            Act::ExpandUntracked(p4.clone()),
+                        ));
+                        items.push(MenuItem::sep());
+                    }
+                    if let Some(d) = &opened_parent {
+                        items.push(MenuItem::new(
+                            format!("Group as Folder {d}"),
+                            Act::CollapseUntracked(d.clone()),
+                        ));
+                        items.push(MenuItem::sep());
+                    }
+                    items.extend([
                         MenuItem::new("Rollback…", Act::DiscardFiles(vec![p3.clone()])).danger(),
                         MenuItem::sep(),
                         MenuItem::new("Stash Changes…", Act::PromptStash),
                         MenuItem::new("Shelve Changes…", Act::PromptShelve),
-                    ];
+                    ]);
                     this.open_menu(ev.position, items, cx);
                 }),
             )
