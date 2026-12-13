@@ -3,7 +3,7 @@
 use std::borrow::Cow;
 
 use gpui::{
-    div, prelude::*, px, svg, AssetSource, Div, ElementId, Hsla, SharedString, Stateful, Svg,
+    div, prelude::*, AnimationExt, px, svg, AssetSource, Div, ElementId, Hsla, SharedString, Stateful, Svg,
 };
 
 use crate::git::FileStatus;
@@ -293,6 +293,38 @@ pub fn icon(name: &'static str, size: f32, color: Hsla) -> Svg {
         .text_color(color)
 }
 
+// ---------------------------------------------------------------- progress
+
+/// A progress track: filled to `frac`, or, when the progress is unknown, a
+/// segment sliding across it. Size and track colour are set by the caller.
+pub fn progress_bar(id: &'static str, frac: Option<f32>) -> Div {
+    let fill = div().absolute().top_0().bottom_0().bg(theme::accent());
+    let fill = match frac {
+        Some(f) => fill.left_0().w(gpui::relative(f.clamp(0.02, 1.))).into_any_element(),
+        None => fill
+            .w(gpui::relative(0.3))
+            .with_animation(
+                id,
+                gpui::Animation::new(std::time::Duration::from_millis(1400))
+                    .repeat()
+                    .with_easing(gpui::ease_in_out),
+                // From just off the left edge to just off the right one.
+                |d, t| d.left(gpui::relative(t * 1.3 - 0.3)),
+            )
+            .into_any_element(),
+    };
+    div().relative().overflow_hidden().child(fill)
+}
+
+/// 75 → "1m 15s"
+pub fn format_secs(secs: u64) -> String {
+    if secs < 60 {
+        format!("{secs}s")
+    } else {
+        format!("{}m {:02}s", secs / 60, secs % 60)
+    }
+}
+
 // ---------------------------------------------------------------- buttons
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -482,18 +514,23 @@ pub fn section_label(text: impl Into<SharedString>) -> Div {
         .child(text.into())
 }
 
-pub fn ref_label(name: impl Into<SharedString>, color: Hsla) -> Div {
+/// A branch or tag chip: tinted with the ref's color, with its icon.
+pub fn ref_label(name: impl Into<SharedString>, color: Hsla, icon_name: &'static str) -> Div {
     div()
         .flex_none()
-        .px(px(6.))
-        .h(px(17.))
         .flex()
         .items_center()
+        .gap(px(3.))
+        .pl(px(4.))
+        .pr(px(6.))
+        .h(px(17.))
         .rounded(px(3.))
+        .bg(color.opacity(0.16))
         .border_1()
-        .border_color(color)
+        .border_color(color.opacity(0.55))
         .text_color(color)
         .text_size(px(11.))
+        .child(icon(icon_name, 10., color))
         .child(name.into())
 }
 

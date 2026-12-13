@@ -277,6 +277,13 @@ pub fn progress() -> Option<(String, Option<f32>)> {
     PROGRESS.lock().ok().and_then(|p| p.clone())
 }
 
+/// Names the current step of a multi-step operation ("Stashing local changes").
+pub fn set_progress(step: impl Into<String>) {
+    if let Ok(mut p) = PROGRESS.lock() {
+        *p = Some((step.into(), None));
+    }
+}
+
 pub fn clear_progress() {
     if let Ok(mut p) = PROGRESS.lock() {
         *p = None;

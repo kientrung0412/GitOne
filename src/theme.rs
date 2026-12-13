@@ -144,7 +144,22 @@ pub fn ok_bg() -> Hsla {
     c(0x2c3d2e)
 }
 
-/// Lane colors for the commit graph and branch labels.
+// One color per kind of ref, the same in the log, sidebar, popup and branch page.
+/// The checked-out branch (HEAD).
+pub fn ref_head() -> Hsla {
+    green()
+}
+pub fn ref_local() -> Hsla {
+    blue()
+}
+pub fn ref_remote() -> Hsla {
+    purple()
+}
+pub fn ref_tag() -> Hsla {
+    yellow()
+}
+
+/// Lane colors for the commit graph.
 pub fn lane(i: usize) -> Hsla {
     const LANES: [u32; 8] = [
         0x5fb865, 0x6b9bfa, 0xe08855, 0xb07fd9, 0xd6b656, 0x4fc1c9, 0xe8868d, 0x9da0a8,

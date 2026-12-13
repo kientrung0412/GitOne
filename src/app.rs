@@ -3,7 +3,7 @@
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::Result;
 use gpui::{
@@ -626,6 +626,11 @@ pub enum Modal {
         purpose: ConfirmPurpose,
     },
     Shortcuts,
+    /// A checkout git refused because local files are in the way.
+    SmartCheckout {
+        kind: crate::views::checkout::CheckoutKind,
+        blocked: crate::views::checkout::Blocked,
+    },
     /// Syntax check results; `commit` is set when they hold up a commit (and push).
     Syntax {
         files: Vec<(String, Vec<crate::syntax_check::Issue>)>,
@@ -833,6 +838,8 @@ pub struct Workspace {
     pub toast: Option<Toast>,
     toast_counter: usize,
     pub busy: Option<String>,
+    /// When the running action started (for the elapsed time).
+    pub busy_since: Option<Instant>,
     pub last_fetch: Option<String>,
     _subs: Vec<Subscription>,
     modal_sub: Option<Subscription>,
@@ -1030,6 +1037,7 @@ impl Workspace {
             toast: None,
             toast_counter: 0,
             busy: None,
+            busy_since: None,
             last_fetch: None,
             _subs: subs,
             modal_sub: None,
@@ -1369,9 +1377,11 @@ impl Workspace {
         };
         let label: String = label.into();
         self.busy = Some(label.clone());
+        self.busy_since = Some(Instant::now());
         self.busy_progress = None;
         git::clear_progress();
         cx.notify();
+        let mut shown_secs = 0;
         // Show the command's progress ("Updating files: 45%") while it runs.
         cx.spawn(async move |this, cx| loop {
             cx.background_executor()
@@ -1383,8 +1393,11 @@ impl Workspace {
                     return false;
                 }
                 let p = git::progress();
-                if p != this.busy_progress {
+                // Redraw when the progress changes, and each second for the elapsed time.
+                let secs = this.busy_since.map_or(0, |t| t.elapsed().as_secs());
+                if p != this.busy_progress || secs != shown_secs {
                     this.busy_progress = p;
+                    shown_secs = secs;
                     cx.notify();
                 }
                 true
@@ -1403,6 +1416,7 @@ impl Workspace {
                 .await;
             this.update(cx, |this, cx| {
                 this.busy = None;
+                this.busy_since = None;
                 this.busy_progress = None;
                 match &result {
                     Ok(out) => {
@@ -1414,6 +1428,8 @@ impl Workspace {
                         };
                         this.show_toast(msg, false, cx);
                     }
+                    // A blocked checkout opens the smart checkout dialog instead.
+                    Err(e) if e.downcast_ref::<crate::views::checkout::Blocked>().is_some() => {}
                     Err(e) => this.show_toast(format!("{label} failed:\n{e}"), true, cx),
                 }
                 done(this, &result, cx);
@@ -2145,6 +2161,14 @@ impl Workspace {
             Modal::Diff { .. } | Modal::Shortcuts => {}
             // Enter does not commit past syntax errors: that takes the button.
             m @ Modal::Syntax { .. } => self.modal = Some(m),
+            Modal::SmartCheckout { kind, blocked } => {
+                if blocked.untracked.is_empty() {
+                    self.smart_checkout(kind, cx);
+                } else {
+                    // Only Force Checkout is offered, and that takes the button.
+                    self.modal = Some(Modal::SmartCheckout { kind, blocked });
+                }
+            }
         }
         cx.notify();
     }
@@ -3331,9 +3355,16 @@ impl Workspace {
 
     fn render_status_bar(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let left = if let Some(b) = &self.busy {
+            // The time shows once an action takes a while.
+            let secs = self.busy_since.map_or(0, |t| t.elapsed().as_secs());
+            let time = if secs >= 2 {
+                format!(" · {}", ui::format_secs(secs))
+            } else {
+                String::new()
+            };
             match &self.busy_progress {
-                Some((p, _)) => format!("⟳ {b} · {p}"),
-                None => format!("⟳ {b}…"),
+                Some((p, _)) => format!("⟳ {b} · {p}{time}"),
+                None => format!("⟳ {b}…{time}"),
             }
         } else if self.loading {
             "Loading…".into()
@@ -3381,21 +3412,12 @@ impl Workspace {
         let _ = cx;
         let bar = self.busy.as_ref().map(|_| {
             let frac = self.busy_progress.as_ref().and_then(|(_, f)| *f);
-            div()
+            ui::progress_bar("status-progress", frac)
                 .w(px(140.))
                 .h(px(5.))
                 .flex_none()
                 .rounded(px(3.))
                 .bg(theme::border())
-                .overflow_hidden()
-                .child(
-                    div()
-                        .h_full()
-                        .rounded(px(3.))
-                        .bg(theme::accent())
-                        // Unknown progress: a short marker.
-                        .w(px(140. * frac.unwrap_or(0.15).max(0.03))),
-                )
         });
         div()
             .flex()
@@ -3626,6 +3648,7 @@ impl Workspace {
             Modal::Diff { .. } => self.render_diff_modal(window, cx),
             Modal::Shortcuts => render_shortcuts(cx),
             Modal::Syntax { .. } => self.render_syntax_modal(cx),
+            Modal::SmartCheckout { .. } => self.render_smart_checkout_modal(cx),
         };
         Some(
             div()
@@ -4200,6 +4223,16 @@ impl Render for Workspace {
         let top = self.render_top_bar(window, cx);
         let status = self.render_status_bar(cx);
         let terminal = self.render_terminal_panel(cx);
+        // A thin line under the toolbar while an action runs.
+        let top_line = self.busy.as_ref().map(|_| {
+            let frac = self.busy_progress.as_ref().and_then(|(_, f)| *f);
+            ui::progress_bar("top-progress", frac)
+                .absolute()
+                .top_0()
+                .left_0()
+                .right_0()
+                .h(px(2.))
+        });
 
         div()
             .id("workspace")
@@ -4319,7 +4352,15 @@ impl Render for Workspace {
                 })
             })
             .child(top)
-            .child(div().flex().flex_1().min_h_0().child(content))
+            .child(
+                div()
+                    .relative()
+                    .flex()
+                    .flex_1()
+                    .min_h_0()
+                    .child(content)
+                    .children(top_line),
+            )
             .children(terminal)
             .child(status)
             .when(overlay_open, |d| {

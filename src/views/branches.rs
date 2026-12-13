@@ -153,10 +153,11 @@ impl Workspace {
                     div()
                         .size(px(8.))
                         .rounded_full()
-                        .bg(theme::green())
+                        .bg(theme::ref_head())
                         .into_any_element()
                 } else {
-                    ui::icon("icons/branch.svg", 11., theme::text_faint()).into_any_element()
+                    let color = if remote { theme::ref_remote() } else { theme::ref_local() };
+                    ui::icon("icons/branch.svg", 11., color).into_any_element()
                 }))
                 .child(
                     div()
@@ -503,12 +504,13 @@ impl Workspace {
                     div()
                         .size(px(8.))
                         .rounded_full()
-                        .bg(theme::green())
+                        .bg(theme::ref_head())
                         .into_any_element()
                 } else if kind == 2 {
-                    ui::icon("icons/tag.svg", 11., theme::yellow()).into_any_element()
+                    ui::icon("icons/tag.svg", 11., theme::ref_tag()).into_any_element()
                 } else {
-                    ui::icon("icons/branch.svg", 11., theme::text_faint()).into_any_element()
+                    let color = if kind == 1 { theme::ref_remote() } else { theme::ref_local() };
+                    ui::icon("icons/branch.svg", 11., color).into_any_element()
                 }))
                 .child(
                     div()

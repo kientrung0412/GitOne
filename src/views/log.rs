@@ -245,6 +245,12 @@ impl Workspace {
         let default = self.snap.default_branch.clone();
 
         let row = |id: (&'static str, usize), label: String, indent: f32, selected: bool| {
+            // The icon and its color tell local, remote and tag rows apart.
+            let (icon, color) = match id.0 {
+                "side-tag" => ("icons/tag.svg", theme::ref_tag()),
+                "side-remote" => ("icons/branch.svg", theme::ref_remote()),
+                _ => ("icons/branch.svg", theme::ref_local()),
+            };
             div()
                 .id(id)
                 .flex()
@@ -257,6 +263,7 @@ impl Workspace {
                 .cursor_pointer()
                 .when(selected, |d| d.bg(theme::selected()))
                 .when(!selected, |d| d.hover(|s| s.bg(theme::hover())))
+                .child(ui::icon(icon, 11., color))
                 .child(
                     div()
                         .flex_1()
@@ -317,7 +324,7 @@ impl Workspace {
                         .size(px(8.))
                         .flex_none()
                         .rounded_full()
-                        .bg(theme::green()),
+                        .bg(theme::ref_head()),
                 )
                 .child(
                     div()
@@ -962,27 +969,26 @@ impl Workspace {
         let hash = c.hash.clone();
         let hash2 = c.hash.clone();
         let hash3 = c.hash.clone();
-        let lane_color = g
-            .as_ref()
-            .map(|g| theme::lane(g.color))
-            .unwrap_or(theme::blue());
 
         let mut labels = div().flex().flex_none().gap(px(4.)).items_center();
         for r in &c.refs {
-            let (text, color) = match r.kind {
+            let (text, color, icon) = match r.kind {
                 RefKind::Head => (
                     if r.name == "HEAD" {
                         "HEAD".to_string()
                     } else {
                         format!("HEAD → {}", r.name)
                     },
-                    theme::green(),
+                    theme::ref_head(),
+                    "icons/branch.svg",
                 ),
-                RefKind::Local => (r.name.clone(), lane_color),
-                RefKind::Remote => (r.name.clone(), lane_color),
-                RefKind::Tag => (r.name.clone(), theme::yellow()),
+                RefKind::Local => (r.name.clone(), theme::ref_local(), "icons/branch.svg"),
+                RefKind::Remote => (r.name.clone(), theme::ref_remote(), "icons/branch.svg"),
+                RefKind::Tag => (r.name.clone(), theme::ref_tag(), "icons/tag.svg"),
             };
-            labels = labels.child(ui::ref_label(text, color));
+            labels = labels.child(ui::ref_label(text, color, icon).when(r.kind == RefKind::Head, |d| {
+                d.font_weight(gpui::FontWeight::SEMIBOLD)
+            }));
         }
 
         let graph_cell = div()
